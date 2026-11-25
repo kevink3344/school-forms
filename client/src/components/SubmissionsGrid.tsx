@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, Pencil, Paperclip, Trash2, X } from "lucide-react";
+import { Check, FileText, Pencil, Trash2, X } from "lucide-react";
 import type { ExportColumn, FormField, SubmissionRow } from "../types";
 import { StatusBadge } from "./layout";
 import { renderEditor, renderValue, toStr, displayValue, type AnswerValue } from "./FieldValue";
@@ -295,19 +295,19 @@ export default function SubmissionsGrid({
                       >
                         {s.link_label || "None"}
                       </a>
-                      {/* Attachments and/or links exist on this submission
-                          (docs/plans/staff-attachments.md §3.7). The server
+                      {/* A document has been GENERATED for this submission
+                          (docs/plans/document-naming.md §15). The server
                           resolves the flag, so the grid never guesses; the label
                           is on the wrapper because the icon alone says nothing to
                           a screen reader. */}
-                      {s.has_attachments && (
+                      {s.has_document && (
                         <span
                           className="grid-name-marker"
-                          title="This submission has attachments or links"
-                          aria-label="Has attachments or links"
+                          title="A document has been generated for this submission"
+                          aria-label="Has a generated document"
                           role="img"
                         >
-                          <Paperclip size={12} aria-hidden="true" />
+                          <FileText size={12} aria-hidden="true" />
                         </span>
                       )}
                     </span>

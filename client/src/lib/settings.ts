@@ -79,10 +79,89 @@ export function parseDocumentRoles(raw: string | null | undefined): string[] | n
   return null;
 }
 
+/**
+ * Parse a stored `documents_link` value into the capability model
+ * (docs/plans/google-doc.md §17). Mirrors `parseDocumentsAccess` in
+ * server/src/settings-roles.ts.
+ *
+ * Accepts the current object shape AND the legacy role array, so a browser that
+ * loads before the admin saves the panel still renders something sensible.
+ */
+export const DOCUMENT_CAPABILITIES = ["view", "generate", "overwrite"] as const;
+export type DocumentCapability = (typeof DOCUMENT_CAPABILITIES)[number];
+export type DocumentRoleCaps = Record<string, DocumentCapability[]>;
+export interface DocumentsAccess {
+  enabled: boolean;
+  roles: DocumentRoleCaps;
+}
+
+/** What the built-in roles get when the feature is on with no stored map. */
+export const DEFAULT_DOCUMENT_ROLES: DocumentRoleCaps = {
+  admin: ["view", "generate", "overwrite"],
+  staff: ["view", "generate"],
+  cdm_contact: ["view"],
+  reviewer: ["view"],
+};
+
+export function defaultDocumentsAccess(): DocumentsAccess {
+  return { enabled: true, roles: { ...DEFAULT_DOCUMENT_ROLES } };
+}
+
+function normalizeCaps(value: unknown): DocumentCapability[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<DocumentCapability>();
+  for (const item of value) {
+    if (typeof item === "string" && (DOCUMENT_CAPABILITIES as readonly string[]).includes(item)) {
+      seen.add(item as DocumentCapability);
+    }
+  }
+  return DOCUMENT_CAPABILITIES.filter((c) => seen.has(c));
+}
+
+export function parseDocumentsAccess(raw: string | null | undefined): DocumentsAccess {
+  if (raw === null || raw === undefined || raw.trim() === "") return defaultDocumentsAccess();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return defaultDocumentsAccess();
+  }
+  if (parsed === null) return defaultDocumentsAccess();
+  // Legacy: a bare role array — those roles could view and generate.
+  if (Array.isArray(parsed)) {
+    const roles: DocumentRoleCaps = {};
+    for (const role of parsed) {
+      if (typeof role === "string" && role !== "") roles[role] = ["view", "generate"];
+    }
+    return { enabled: true, roles };
+  }
+  if (typeof parsed !== "object") return defaultDocumentsAccess();
+  const obj = parsed as Record<string, unknown>;
+  const enabled = obj.enabled === undefined ? true : obj.enabled === true;
+  if (obj.roles === undefined || obj.roles === null || typeof obj.roles !== "object" || Array.isArray(obj.roles)) {
+    return { enabled, roles: { ...DEFAULT_DOCUMENT_ROLES } };
+  }
+  const roles: DocumentRoleCaps = {};
+  for (const [role, caps] of Object.entries(obj.roles as Record<string, unknown>)) {
+    if (role !== "") roles[role] = normalizeCaps(caps);
+  }
+  return { enabled, roles };
+}
+
+/** The capabilities a role holds. Empty when the feature is off. */
+export function documentCapabilitiesFor(
+  raw: string | null | undefined,
+  role: string | undefined
+): DocumentCapability[] {
+  if (!role) return [];
+  const access = parseDocumentsAccess(raw);
+  if (!access.enabled) return [];
+  return access.roles[role] ?? [];
+}
+
 /** Whether a given role currently sees the Documents link. */
 export function documentsEnabledFor(raw: string | null | undefined, role: string): boolean {
-  const allowed = parseDocumentRoles(raw);
-  return allowed === null || allowed.includes(role);
+  return documentCapabilitiesFor(raw, role).includes("view");
 }
 
 // ---------------------------------------------------------------------------

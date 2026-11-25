@@ -36,6 +36,8 @@ import type {
   SubmissionAttachment,
   SubmissionDetail,
   SubmissionLink,
+  TestAssignment,
+  TestAssignedValue,
   SubmissionRow,
   SubmissionStatus,
   SystemMessage,
@@ -760,6 +762,9 @@ export const api = {
       // stored prefix untouched — the server reads both as "no change".
       code?: string;
       doc_folder_id?: string | null;
+      // Document file-name template (docs/plans/document-naming.md §5.1).
+      // `null` restores the built-in name.
+      doc_name_template?: string | null;
       google_form_url?: string | null;
       // Submission Detail Link: which answers make up the grid link's text, in
       // display order. `null` / `[]` clears the choice.
@@ -793,6 +798,33 @@ export const api = {
       method: "POST",
       auth: true,
       body: { folder_id: folderId },
+    });
+  },
+
+  /**
+   * Render a document-name template against the form's most recent submission
+   * (docs/plans/document-naming.md §5.4). Rendered server-side by the same
+   * function the generator uses, so the preview cannot drift from the truth.
+   */
+  async previewDocumentName(
+    formId: number,
+    template: string | null
+  ): Promise<{
+    file_name: string;
+    folder_path: string | null;
+    unknown_tokens: string[];
+    using_sample: boolean;
+    sample: {
+      submission_id: string;
+      student_name: string;
+      school_name: string;
+      submitted_at: string | null;
+    } | null;
+  }> {
+    return request(`/api/forms/${formId}/document-name-preview`, {
+      method: "POST",
+      auth: true,
+      body: { template },
     });
   },
 
@@ -1398,8 +1430,110 @@ export const api = {
     return request<DocumentRow[]>("/api/documents", { auth: true });
   },
 
-  // Re-run generation for a Failed (or Pending) document. Fire-and-forget on
-  // the server; returns the refreshed row (may still be Pending while the doc
+  // Create a row in the Generate Document panel (docs/plans/google-doc.md §16).
+  // One row = one pending document, carrying the Course Title staff typed and
+  // the Status they picked. Nothing is generated yet.
+  async createDocument(input: {
+    submission_id: number;
+    course_title: string;
+    report_status: string;
+  }): Promise<DocumentRow> {
+    return request<DocumentRow>("/api/documents", {
+      method: "POST",
+      auth: true,
+      body: input,
+    });
+  },
+
+  // Edit a row that has not been generated yet. The server answers 409 once the
+  // row has produced a document.
+  async updateDocument(
+    id: number,
+    input: { course_title: string; report_status: string }
+  ): Promise<DocumentRow> {
+    return request<DocumentRow>(`/api/documents/${id}`, {
+      method: "PUT",
+      auth: true,
+      body: input,
+    });
+  },
+
+  // Delete a row that has not been generated yet (the edit drawer's Delete). The
+  // server answers 409 once the row has produced a document.
+  async deleteDocument(id: number): Promise<void> {
+    await request<void>(`/api/documents/${id}`, {
+      method: "DELETE",
+      auth: true,
+    });
+  },
+
+  /**
+   * Remove a GENERATED document: trashes its Google Doc and deletes the row
+   * (docs/plans/document-naming.md §13). Admin-only — it needs the Overwrite
+   * capability. The file is trashed, not destroyed, so it is recoverable in Drive
+   * for 30 days.
+   */
+  async removeDocument(id: number): Promise<void> {
+    await request<void>(`/api/documents/${id}/remove`, {
+      method: "POST",
+      auth: true,
+    });
+  },
+
+  // -------------------------------------------------------------------------
+  // Test Assigned (docs/plans/test-assigned.md §5)
+  // -------------------------------------------------------------------------
+  // One row per (Course Title, Assigned) pair. All four routes answer 403 when
+  // the feature is switched off in Settings.
+  async listTestAssignments(publicId: string): Promise<TestAssignment[]> {
+    return request<TestAssignment[]>(`/api/submissions/${publicId}/test-assignments`, {
+      auth: true,
+    });
+  },
+
+  async createTestAssignment(
+    publicId: string,
+    input: { course_title: string; assigned: TestAssignedValue }
+  ): Promise<TestAssignment> {
+    return request<TestAssignment>(`/api/submissions/${publicId}/test-assignments`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    });
+  },
+
+  async updateTestAssignment(
+    publicId: string,
+    id: number,
+    input: { course_title: string; assigned: TestAssignedValue }
+  ): Promise<TestAssignment> {
+    return request<TestAssignment>(`/api/submissions/${publicId}/test-assignments/${id}`, {
+      method: "PUT",
+      auth: true,
+      body: input,
+    });
+  },
+
+  async deleteTestAssignment(publicId: string, id: number): Promise<void> {
+    await request<void>(`/api/submissions/${publicId}/test-assignments/${id}`, {
+      method: "DELETE",
+      auth: true,
+    });
+  },
+
+  // Generate THIS row's document. Fire-and-forget on the server; returns the row
+  // as Pending. One-shot: the server answers 403 for a non-admin on a row that
+  // has already been generated.
+  async generateDocument(id: number): Promise<DocumentRow> {
+    return request<DocumentRow>(`/api/documents/${id}/generate`, {
+      method: "POST",
+      auth: true,
+    });
+  },
+
+  // Re-run generation for a Failed (or Pending) document. ADMIN ONLY — the
+  // override for a row staff have already used up. Fire-and-forget on the
+  // server; returns the refreshed row (may still be Pending while the doc
   // is generated asynchronously).
   async retryDocument(id: number): Promise<DocumentRow> {
     return request<DocumentRow>(`/api/documents/${id}/retry`, {
@@ -1408,9 +1542,8 @@ export const api = {
     });
   },
 
-  // Force a brand-new document from the submission's CURRENT values, even if a
-  // Completed one already exists. Creates a fresh Pending row synchronously and
-  // returns the newest document row for the submission.
+  // Force a brand-new document from the row's CURRENT inputs, even if it is
+  // already Completed. ADMIN ONLY — the explicit override (§16.2 R11).
   async regenerateDocument(id: number): Promise<DocumentRow> {
     return request<DocumentRow>(`/api/documents/${id}/regenerate`, {
       method: "POST",

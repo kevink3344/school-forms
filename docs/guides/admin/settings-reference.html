@@ -30,7 +30,7 @@
     <li>Users <span class="fig-ref">— Figures 2–3</span></li>
     <li>Roles <span class="fig-ref">— Figure 4</span></li>
     <li>Login Mode <span class="fig-ref">— Figure 5</span></li>
-    <li>Documents Link <span class="fig-ref">— Figure 6</span></li>
+    <li>Documents <span class="fig-ref">— Figure 6</span></li>
     <li>Menu Settings <span class="fig-ref">— Figure 7</span></li>
     <li>Slack Notifications <span class="fig-ref">— Figure 8</span></li>
     <li>Access Requests <span class="fig-ref">— Figure 9</span></li>
@@ -66,7 +66,7 @@ page never becomes a wall of controls.</p>
       <li><strong>+ Add User</strong> — the one action that sits above the sections.</li>
       <li><strong>Users</strong> — accounts, roles and form access. Chapter 2.</li>
       <li><strong>Roles</strong> — what each role may do. Chapter 3.</li>
-      <li><strong>Login Mode</strong> — and, below it, <strong>Documents Link</strong> and
+      <li><strong>Login Mode</strong> — and, below it, <strong>Documents</strong> and
           <strong>Menu Settings</strong>: how the app appears to each role. Chapters 4–6.</li>
     </ol>
     <p class="fig-note">Further down the same page: Slack Notifications, Access Requests, Webhook
@@ -264,32 +264,60 @@ school scope, and the flags apply across the whole installation.</p>
 </div>
 
 <!-- ======================================================================
-     5. DOCUMENTS LINK
+     5. DOCUMENTS
      ====================================================================== -->
-<h1 id="ch5">5. Documents Link</h1>
+<h1 id="ch5">5. Documents</h1>
 
-<p>Controls whether the <strong>Documents</strong> menu item exists, separately for each role.</p>
+<p>Controls the Documents feature: an <strong>on/off switch</strong> for the whole feature, and
+three separate permissions for each role.</p>
 
 <figure class="shot">
   <div class="shot-frame">
-    <img src="images/S6-documents-link.png" alt="The Documents Link section with a per-role switch list">
-    <span class="pin" style="--x:14%;--y:30%">1</span>
-    <span class="pin" style="--x:86%;--y:30%">2</span>
+    <img src="images/S6-documents-link.png" alt="The Documents section with an enabled switch and a capability grid">
+    <span class="pin" style="--x:14%;--y:22%">1</span>
+    <span class="pin" style="--x:86%;--y:22%">2</span>
+    <span class="pin" style="--x:60%;--y:52%">3</span>
   </div>
   <figcaption>
-    <span class="fig-label">Figure 6 — Documents Link.</span>
+    <span class="fig-label">Figure 6 — Documents.</span>
     <ol>
+      <li><strong>Documents enabled</strong> — the switch for the feature as a whole. Off hides
+          Documents from <em>every</em> role, administrators included.</li>
       <li>One row per role.</li>
-      <li>Its switch. On means that role sees <strong>Documents</strong> in the menu and the
-          document line on a submission; off means neither appears.</li>
+      <li>Three permissions per role: <strong>View</strong>, <strong>Generate</strong> and
+          <strong>Overwrite</strong>.</li>
     </ol>
   </figcaption>
 </figure>
 
+<table>
+  <thead>
+    <tr><th>Permission</th><th>Allows</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>View</strong></td><td>The Documents menu item, the Documents list, the Generate
+        Document card on a submission, and <strong>View PDF</strong>.</td></tr>
+    <tr><td><strong>Generate</strong></td><td>Add Pending, edit and delete a row, and
+        <strong>Generate</strong> a row that has not been generated yet.</td></tr>
+    <tr><td><strong>Overwrite</strong></td><td><strong>Regenerate</strong> or <strong>Retry</strong>
+        a row that has already been generated — the override for the "one document per row"
+        rule.</td></tr>
+  </tbody>
+</table>
+
+<p>Turning <strong>Overwrite</strong> on also turns <strong>Generate</strong> on, and turning
+<strong>Generate</strong> off also clears <strong>Overwrite</strong> — a role that may replace a
+document but not make one has no meaning.</p>
+
+<p>The defaults are: <strong>Administrator</strong> all three, <strong>Staff</strong> View and
+Generate, <strong>School Contact</strong> and <strong>Reviewer</strong> View only. A role created
+later starts with nothing until you grant it something.</p>
+
 <div class="callout">
   <span class="callout-title">This is the only switch for Documents</span>
   <p>There is deliberately no second control for it in <strong>Menu Settings</strong>. If a role
-     cannot see <strong>Documents</strong>, this switch is the one to check.</p>
+     cannot see <strong>Documents</strong>, its <strong>View</strong> box is the one to check — and
+     the feature switch above it.</p>
 </div>
 
 <!-- ======================================================================
@@ -554,7 +582,7 @@ list, so you can match each one once and fix it for good.</p>
     <tr><td><strong>Users</strong></td><td>Accounts, roles, schools, form access, temporary passwords</td><td>Per panel</td></tr>
     <tr><td><strong>Roles</strong></td><td>What each role may do, and whether it is school-limited</td><td>Per role</td></tr>
     <tr><td><strong>Login Mode</strong></td><td>Password, test-user, or maintenance sign-in</td><td>Immediately</td></tr>
-    <tr><td><strong>Documents Link</strong></td><td>Which roles see the Documents menu item</td><td>Immediately</td></tr>
+    <tr><td><strong>Documents</strong></td><td>Which roles can see and use Documents</td><td>Immediately</td></tr>
     <tr><td><strong>Menu Settings</strong></td><td>Which roles see which menu items</td><td>Immediately</td></tr>
     <tr><td><strong>Slack Notifications</strong></td><td>Admin alerts on or off; send a test</td><td>Immediately</td></tr>
     <tr><td><strong>Access Requests</strong></td><td>Pending requests for private forms</td><td>Per decision</td></tr>

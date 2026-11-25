@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../../lib/api";
 import { ChevronDown, Check, Copy, KeyRound, Plus, Webhook, X } from "lucide-react";
-import { parseDocumentRoles, parseMenuItems, defaultMenuItems, MENU_ITEMS, MENU_ITEM_LABELS, audienceLabel, type MenuItemKey } from "../../lib/settings";
+import { parseDocumentRoles, parseDocumentsAccess, defaultDocumentsAccess, DOCUMENT_CAPABILITIES, type DocumentsAccess, type DocumentCapability, parseMenuItems, defaultMenuItems, MENU_ITEMS, MENU_ITEM_LABELS, audienceLabel, type MenuItemKey } from "../../lib/settings";
 import { BADGE_CHOICES, badgeClass, roleBadgeFor, roleLabelFor, useRoleCatalog } from "../../lib/roles";
 import type { AdminUser, Form, LoginMode, OrganizationWithMembers, ResetPasswordResult, Role, RoleRow, RoleUsageReport, School, SystemMessage, UserAccessRow, WebhookEventSummary } from "../../types";
 import { PageHead } from "../../components/layout";
@@ -23,6 +23,13 @@ const LOGIN_MODES: { value: LoginMode; label: string; desc: string; tone: string
 
 const MAINTENANCE_DEFAULT =
   "We are performing scheduled maintenance. Please try again shortly.";
+
+// Column headings for the Documents capability grid (docs/plans/google-doc.md §17).
+const DOC_CAP_LABELS: Record<DocumentCapability, string> = {
+  view: "View",
+  generate: "Generate",
+  overwrite: "Overwrite",
+};
 
 // ---------------------------------------------------------------------------
 // Small inline form control (matches the .filter-group / .edit-input styling)
@@ -442,16 +449,17 @@ export default function AdminSettings() {
   const [roleUsage, setRoleUsage] = useState<Record<string, RoleUsageReport>>({});
 
   // Documents link panel state. A JSON role array stored in app_settings, where
-  // `null` means unrestricted — every role, including ones created later. That is
-  // the server's own default for the key, so it is also the honest initial state:
-  // seeding this with the built-in roster would render a narrowed list that the
-  // stored value does not contain.
-  const [docRoles, setDocRoles] = useState<string[] | null>(null);
+  // Documents Link panel state (docs/plans/google-doc.md §17): the feature switch
+  // plus a capability list per role, stored as one JSON object in app_settings.
+  const [docAccess, setDocAccess] = useState<DocumentsAccess>(defaultDocumentsAccess());
   const [docBusy, setDocBusy] = useState(false);
-
+  // Test Assigned feature switch (docs/plans/test-assigned.md §4.1). OFF unless
+  // the stored value is exactly "true" — the feature is opt-in.
+  const [testAssignedEnabled, setTestAssignedEnabled] = useState(false);
+  const [testAssignedBusy, setTestAssignedBusy] = useState(false);
   // Staff Attachments — the GLOBAL default for which roles may use a form's
   // Attachments card (docs/plans/staff-attachments.md §7). Same contract and
-  // same three states as `docRoles`: `null` = unrestricted, `[]` = nobody.
+  // same three states as the old Documents role list: `null` = unrestricted, `[]` = nobody.
   // A form's own `attachments_roles` overrides this.
   const [attachmentRoles, setAttachmentRoles] = useState<string[] | null>(null);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
@@ -545,7 +553,7 @@ export default function AdminSettings() {
     // Load the Login Mode + maintenance settings (separate try so a settings
     // failure never blocks the users/orgs panels).
     try {
-      const [mode, info, msg, docs, menu, slack, attach] = await Promise.all([
+      const [mode, info, msg, docs, menu, slack, attach, testAssigned] = await Promise.all([
         api.getPublicSetting("login_mode"),
         api.getInfo(),
         api.getPublicSetting("maintenance_message"),
@@ -553,16 +561,20 @@ export default function AdminSettings() {
         api.getPublicSetting("menu_items"),
         api.getPublicSetting("slack_notifications_enabled"),
         api.getPublicSetting("attachments_roles"),
+        api.getPublicSetting("test_assigned_enabled"),
       ]);
       setLoginMode((mode.value as LoginMode) || "select");
       setLoginModeOverride(info.loginModeOverride);
       if (msg.value) setMaintenanceMessage(msg.value);
-      setDocRoles(parseDocumentRoles(docs.value));
+      setDocAccess(parseDocumentsAccess(docs.value));
       setMenuItems(parseMenuItems(menu.value));
       setAttachmentRoles(parseDocumentRoles(attach.value));
       // Default ON when unset/blank, mirroring the server's default so the switch
       // never renders "off" for a setting that has never been written.
       setSlackEnabled(slack.value.trim().toLowerCase() !== "false");
+      // Default OFF when unset/blank, mirroring the server's default: the feature
+      // is opt-in, so an installation that has never written this key shows off.
+      setTestAssignedEnabled(testAssigned.value.trim().toLowerCase() === "true");
     } catch {
       // keep defaults
     }
@@ -969,31 +981,73 @@ export default function AdminSettings() {
     }
   };
 
-  // Toggle a role's access to the Documents link. Optimistic with rollback.  //
-  // ★ `null` is unrestricted, so turning ONE role off out of that state has to
-  // materialise the explicit list of the others. Writing `null` back would make
-  // the click look like it did nothing, and writing `[]` would hide Documents from
-  // everyone instead of from the one role the admin aimed at.
-  const toggleDocRole = async (role: string) => {
+  // Persist the whole Documents capability object, optimistically with rollback.
+  // One writer for the switch and for every per-role checkbox, so the two can
+  // never race each other into a half-saved state.
+  const saveDocAccess = async (next: DocumentsAccess, successMessage: string) => {
     setError("");
     setDocBusy(true);
-    const prev = docRoles;
-    const current = prev ?? roleKeys;
-    const next = current.includes(role)
-      ? current.filter((r) => r !== role)
-      : [...current, role];
-    setDocRoles(next);
+    const prev = docAccess;
+    setDocAccess(next);
     try {
-      await api.updateSetting("documents_link", JSON.stringify(next));
-      setMessage(
-        `Documents link ${next.includes(role) ? "enabled" : "hidden"} for ${roleLabelFor(role)}.`
-      );
+      const stored = await api.updateSetting("documents_link", JSON.stringify(next));
+      // Re-read what the server normalised (canonical capability order, unknown
+      // keys dropped) so the panel shows the stored truth, not the request.
+      setDocAccess(parseDocumentsAccess(stored.value));
+      setMessage(successMessage);
     } catch (err) {
-      setDocRoles(prev);
-      setError(err instanceof ApiError ? err.message : "Could not update Documents visibility");
+      setDocAccess(prev);
+      setError(err instanceof ApiError ? err.message : "Could not update Documents settings");
     } finally {
       setDocBusy(false);
     }
+  };
+
+  // Toggle the Test Assigned feature switch. Optimistic with rollback, like the
+  // Slack switch: the stored value is the canonical "true"/"false" the server
+  // validates.
+  const toggleTestAssigned = async () => {
+    setError("");
+    setTestAssignedBusy(true);
+    const prev = testAssignedEnabled;
+    const next = !prev;
+    setTestAssignedEnabled(next);
+    try {
+      await api.updateSetting("test_assigned_enabled", next ? "true" : "false");
+      setMessage(
+        next
+          ? "Test Assigned is now shown on submissions."
+          : "Test Assigned is hidden. Existing entries are kept."
+      );
+    } catch (err) {
+      setTestAssignedEnabled(prev);
+      setError(err instanceof ApiError ? err.message : "Could not update Test Assigned");
+    } finally {
+      setTestAssignedBusy(false);
+    }
+  };
+
+  const setDocEnabled = (enabled: boolean) =>
+    void saveDocAccess(
+      { ...docAccess, enabled },
+      enabled ? "Documents enabled." : "Documents disabled for every role."
+    );
+
+  // Toggle ONE capability for ONE role. Overwrite implies Generate: a role that
+  // may replace a document but not make one is a state with no meaning, so
+  // granting Overwrite grants Generate too, and revoking Generate revokes
+  // Overwrite with it.
+  const toggleDocCapability = (role: string, cap: DocumentCapability) => {
+    const current = docAccess.roles[role] ?? [];
+    const has = current.includes(cap);
+    let next = has ? current.filter((c) => c !== cap) : [...current, cap];
+    if (cap === "overwrite" && !has && !next.includes("generate")) next = [...next, "generate"];
+    if (cap === "generate" && has) next = next.filter((c) => c !== "overwrite");
+    next = DOCUMENT_CAPABILITIES.filter((c) => next.includes(c));
+    void saveDocAccess(
+      { ...docAccess, roles: { ...docAccess.roles, [role]: next } },
+      `Documents permissions updated for ${roleLabelFor(role)}.`
+    );
   };
 
   // Toggle a role's visibility of a sidebar menu item. Optimistic with rollback,
@@ -1804,71 +1858,133 @@ export default function AdminSettings() {
           </div>
       </CollapsibleSection>
 
-      {/* Documents link panel — which roles see the Documents sidebar link */}
+      {/* Test Assigned panel (docs/plans/test-assigned.md §4.1) — the feature
+          switch for the Test Assigned card on a submission. Sits ABOVE Documents
+          (decision D7). A plain boolean rather than a role list: the feature has
+          one action, and the audience is already the staff-only rule. */}
       <CollapsibleSection
-        title="Documents Link"
-        subtitle="Show or hide the Documents sidebar link, enabled by role"
+        title="Test Assigned"
+        subtitle="Show or hide the Test Assigned card on submissions"
       >
         <p style={{ fontSize: "0.8125rem", color: "var(--text-muted)", margin: "0 0 14px" }}>
-          Toggle which roles see <strong>Documents</strong> in the sidebar. Toggling a role
-          off hides the link for those users immediately; the API also refuses their
-          requests. At least one role should remain enabled for the page to be used.
+          When on, a <strong>Test Assigned</strong> card appears on every submission, below
+          Generate Document. Staff record each test's <strong>Course Title</strong> and whether it
+          was <strong>Assigned</strong>.
         </p>
-        {/* The scope, stated rather than implied. "Unrestricted" and "all four roles
-            happen to be on" are the same picture in the list below but different
-            stored values, and the difference only shows up when a fifth role is
-            created. */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            padding: "12px 14px",
+            borderRadius: "var(--radius)",
+            border: "1px solid var(--border)",
+            background: "var(--app-bg)",
+          }}
+        >
+          <div>
+            <div style={{ fontSize: "0.875rem", fontWeight: 600, color: "var(--text)" }}>
+              Test Assigned enabled
+            </div>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: 2 }}>
+              {testAssignedEnabled
+                ? "The card is shown to staff and administrators."
+                : "The card is hidden. Existing entries are kept and reappear when you turn it back on."}
+            </div>
+          </div>
+          <Toggle
+            checked={testAssignedEnabled}
+            disabled={testAssignedBusy}
+            onChange={() => void toggleTestAssigned()}
+          />
+        </div>
+      </CollapsibleSection>
+
+      {/* Documents Link panel (docs/plans/google-doc.md §17) — an on/off switch
+          plus three capabilities per role. The switch is the feature gate; the
+          per-role rows decide what each role may DO once it is on. */}
+      <CollapsibleSection
+        title="Documents"
+        subtitle="Turn Documents on, then choose what each role can do"
+      >
         <p style={{ fontSize: "0.8125rem", color: "var(--text-muted)", margin: "0 0 14px" }}>
-          {docRoles === null
-            ? "Currently unrestricted: every role can see Documents, including any role created later."
-            : docRoles.length === 0
-              ? "Currently enabled for no role — the link is hidden from everyone."
-              : `Currently enabled for ${docRoles.map((r) => roleLabelFor(r)).join(", ")}.`}
+          <strong>View</strong> shows the Documents list, the Generate Document panel and the
+          PDFs. <strong>Generate</strong> adds a row and generates its document — once per row.
+          <strong> Overwrite</strong> regenerates a row that has already been generated.
         </p>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            padding: "12px 14px",
+            marginBottom: 14,
+            borderRadius: "var(--radius)",
+            border: "1px solid var(--border)",
+            background: "var(--app-bg)",
+          }}
+        >
+          <div>
+            <div style={{ fontSize: "0.875rem", fontWeight: 600, color: "var(--text)" }}>
+              Documents enabled
+            </div>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: 2 }}>
+              {docAccess.enabled
+                ? "The feature is on. Roles below decide who can use it."
+                : "The feature is off for every role, including administrators."}
+            </div>
+          </div>
+          <Toggle
+            checked={docAccess.enabled}
+            disabled={docBusy}
+            onChange={() => void setDocEnabled(!docAccess.enabled)}
+          />
+        </div>
+
         {roles.length === 0 ? (
           <p style={{ fontSize: "0.8125rem", color: "var(--text-muted)" }}>
             {roleCatalog.error ? `Could not load the role list: ${roleCatalog.error}` : "Loading roles…"}
           </p>
         ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {roles.map((row) => {
-            const has = docRoles === null || docRoles.includes(row.role_key);
-            const badge = roleBadgeFor(row.role_key);
-            return (
-              <div
-                key={row.role_key}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  padding: "12px 14px",
-                  borderRadius: "var(--radius)",
-                  border: "1px solid var(--border)",
-                  background: "var(--app-bg)",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <span className={`badge ${badge.cls}`}>{badge.label}</span>
-                  <span style={{ fontSize: "0.8125rem", color: "var(--text)" }}>
-                    {badge.label}
-                    {has ? " — can see Documents" : " — cannot see Documents"}
+          <div className="doc-caps-table" role="group" aria-label="Documents capabilities by role">
+            <div className="doc-caps-row doc-caps-head" aria-hidden="true">
+              <span />
+              {DOCUMENT_CAPABILITIES.map((c) => (
+                <span key={c}>{DOC_CAP_LABELS[c]}</span>
+              ))}
+            </div>
+            {roles.map((row) => {
+              const caps = docAccess.roles[row.role_key] ?? [];
+              const badge = roleBadgeFor(row.role_key);
+              return (
+                <div className="doc-caps-row" key={row.role_key}>
+                  <span className="doc-caps-role">
+                    <span className={`badge ${badge.cls}`}>{badge.label}</span>
                   </span>
+                  {DOCUMENT_CAPABILITIES.map((cap) => (
+                    <label key={cap} className="doc-caps-cell">
+                      <input
+                        type="checkbox"
+                        checked={caps.includes(cap)}
+                        disabled={docBusy || !docAccess.enabled}
+                        aria-label={`${DOC_CAP_LABELS[cap]} for ${badge.label}`}
+                        onChange={() => void toggleDocCapability(row.role_key, cap)}
+                      />
+                    </label>
+                  ))}
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                    {has ? "Visible" : "Hidden"}
-                  </span>
-                  <Toggle
-                    checked={has}
-                    disabled={docBusy}
-                    onChange={() => void toggleDocRole(row.role_key)}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
+
+        {!docAccess.enabled && (
+          <p style={{ fontSize: "0.8125rem", color: "var(--text-muted)", marginTop: 12 }}>
+            Turn <strong>Documents enabled</strong> on to edit the per-role permissions.
+          </p>
         )}
       </CollapsibleSection>
 
@@ -1952,7 +2068,7 @@ export default function AdminSettings() {
         </p>
         <p style={{ fontSize: "0.8125rem", color: "var(--text-muted)", margin: "0 0 14px" }}>
           <strong>Documents</strong> is not listed here. It is controlled by the
-          Documents Link panel above, which also decides whether the documents API
+          Documents panel above, which also decides whether the documents API
           accepts a request.
         </p>
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>

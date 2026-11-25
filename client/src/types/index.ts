@@ -208,14 +208,17 @@ export type LoginMode = "select" | "password" | "maintenance";
 
 // App setting keys the client can read/write. `documents_link` stores a JSON
 // role array; `login_mode` / `maintenance_message` back the Login Mode feature;
-// `slack_notifications_enabled` is the Slack alert on/off switch ("true"/"false").
+// `slack_notifications_enabled` is the Slack alert on/off switch ("true"/"false");
+// `test_assigned_enabled` is the Test Assigned feature switch ("true"/"false",
+// OFF unless set — docs/plans/test-assigned.md §4.1).
 export type AppSettingKey =
   | "login_mode"
   | "maintenance_message"
   | "documents_link"
   | "attachments_roles"
   | "menu_items"
-  | "slack_notifications_enabled";
+  | "slack_notifications_enabled"
+  | "test_assigned_enabled";
 
 // A user row for the select-mode login dropdown (no password hash, no school).
 export interface LoginUser {
@@ -288,6 +291,9 @@ export interface Form {
   // Per-form Google Drive parent folder for generated documents. NULL falls back
   // to the global env folder (see server google/docs.ts).
   doc_folder_id: string | null;
+  // Document file-name template (docs/plans/document-naming.md §6.1); null = the
+  // built-in name `<Submission ID>-<Student Name>-<Course Title>-<Status>`.
+  doc_name_template: string | null;
   // Optional link to the source Google Form this form mirrors. Shown to staff so
   // they can open it. Purely informational — no API integration.
   google_form_url: string | null;
@@ -484,7 +490,9 @@ export interface SubmissionRow extends Submission {
   // (docs/plans/staff-attachments.md §3.7). The grid draws a small marker beside
   // the name for it. Optional because rows from other endpoints (the detail
   // payload, webhook replays) do not carry it.
-  has_attachments?: boolean;
+  // True when this submission has at least one GENERATED document
+  // (docs/plans/document-naming.md §15). The grid draws a marker beside the name.
+  has_document?: boolean;
 }
 
 export interface SubmissionAnswer {
@@ -522,16 +530,41 @@ export interface PromoteAdhocResult {
 
 export type DocumentStatus = "Pending" | "Completed" | "Failed";
 
-// A generated Google Doc record for a submission.
+// The Status a staff member picks in the Generate Document panel's row. It is
+// written into the template's `Phase 1 Result:` label.
+export const REPORT_STATUSES = ["Met", "Not Met"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+// A generated Google Doc record for a submission. One row = one pending document
+// created from the Generate Document panel (docs/plans/google-doc.md §16).
 export interface Document {
   id: number;
   submission_id: number;
+  // What staff typed in the panel. NULL on rows created by the retired
+  // staff-only checkbox, which had no per-document title.
+  course_title: string | null;
+  report_status: string | null;
   document_id: string | null;
+  // Where the file landed, recorded at generation time
+  // (docs/plans/document-naming.md §4.1). NULL on rows generated before this
+  // shipped — the UI says so rather than recomputing a path.
+  folder_path: string | null;
+  file_name: string | null;
   status: DocumentStatus;
   created_by: number | null;
   created_at: string;
   updated_at: string;
   error: string | null;
+}
+
+/**
+ * Has this row already been generated (or attempted)? Staff may generate a row
+ * ONCE; after that only a role holding the Overwrite capability may (§16.2 R11).
+ * Mirrors `documentIsUsed` in the server's db/schema.ts — the server is the
+ * authority, this only decides which control to draw.
+ */
+export function documentIsUsed(doc: Pick<Document, "status" | "document_id">): boolean {
+  return doc.status !== "Pending" || !!doc.document_id;
 }
 
 // Enriched document row returned by /api/documents — joins the submission and
@@ -543,6 +576,22 @@ export interface DocumentRow extends Document {
   student_name: string | null;
   course_title: string | null;
   phase1_result: string | null;
+}
+
+// Test Assigned (docs/plans/test-assigned.md §3.3). One row per (Course Title,
+// Assigned) pair on a submission — a repeating group, so a child table rather
+// than a form field.
+export const TEST_ASSIGNED_VALUES = ["Yes", "No"] as const;
+export type TestAssignedValue = (typeof TEST_ASSIGNED_VALUES)[number];
+
+export interface TestAssignment {
+  id: number;
+  submission_id: number;
+  course_title: string;
+  assigned: TestAssignedValue;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
 }
 
 // The detail page's "Matched with <school> by <admin>" attribution for a school
@@ -595,8 +644,28 @@ export interface SubmissionDetail extends Submission {
   // The form's non-staff-only field definitions (always shown so unanswered
   // optional fields render + are editable even without a stored value).
   parentFields: FormField[];
-  // Generated Google Docs for this submission (idempotent: at most one active).
+  // Generated Google Docs for this submission — one row per document staff asked
+  // for in the Generate Document panel.
   documents: DocumentRow[];
+  // Whether the viewer's role has the Documents feature enabled in Settings
+  // (`documents_link`). The Generate Document panel renders from this verdict.
+  documents_enabled: boolean;
+  // The viewer's own capabilities from the same setting (docs/plans/google-doc.md
+  // §17): `view` / `generate` / `overwrite`. The card draws its controls from
+  // this, so a View-only role never sees a button the server would refuse.
+  document_capabilities: ("view" | "generate" | "overwrite")[];
+  // Where this submission's documents are saved, for the Generate Document
+  // card's "Saved to:" line (docs/plans/document-naming.md §4.2a):
+  // `<parent folder>/<school>`, e.g. `WCPSS/Documents/Broughton High School`.
+  // Resolved from the FORM's folder + this submission's school, so it is what a
+  // newly generated document will use. Null when no folder is configured (the
+  // files go to the Drive root) or for a parent viewer.
+  document_folder_path: string | null;
+  // Test Assigned (docs/plans/test-assigned.md §6). Empty for a parent viewer,
+  // and empty when the Settings switch is off — the rows are kept, just hidden.
+  test_assignments: TestAssignment[];
+  // Whether the Test Assigned feature is on. The card renders from this verdict.
+  test_assignments_enabled: boolean;
   // Staff Attachments (docs/plans/staff-attachments.md). Always empty for a
   // parent viewer. The three flags are the server's verdict — the card renders
   // from them rather than re-deriving the access rule.

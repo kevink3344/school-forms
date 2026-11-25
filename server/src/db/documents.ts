@@ -12,9 +12,11 @@ function dialect() {
 
 // -----------------------------------------------------------------------------
 // Generated Google Documents data layer.
-// A row is created Pending when staff tick the "Generate document" field on
-// save; the Google service then updates it to Completed (with document_id) or
-// Failed (with error). This module is pure DB persistence — no Google calls.
+// One row is one PENDING DOCUMENT (docs/plans/google-doc.md §16): staff create it
+// from the Generate Document panel with their own Course Title + Status, then
+// press Generate on that row. The Google service then updates it to Completed
+// (with document_id) or Failed (with error). This module is pure DB persistence —
+// no Google calls.
 // -----------------------------------------------------------------------------
 
 /**
@@ -27,15 +29,22 @@ const COURSE_TITLE_LABEL = "next course in sequence";
 const PHASE1_RESULT_LABEL = "did student meet criteria?";
 
 /**
- * Look up the single documents row for a submission, if any. Used for the
- * generate-document idempotency check: skip if a Pending/Completed row exists,
- * re-run only when the previous attempt Failed.
+ * The columns every document read returns, in one place so the two projections
+ * (list and by-id) cannot drift apart now that the row carries its own inputs.
+ */
+const DOCUMENT_COLUMNS = `id, submission_id, course_title, report_status, document_id,
+            folder_path, file_name, status, created_by, created_at, updated_at, error`;
+
+/**
+ * The newest documents row for a submission, if any. Legacy helper used by the
+ * per-submission idempotency check of the retired checkbox trigger; the panel
+ * operates on explicit row ids instead.
  */
 export async function getDocumentBySubmission(
   submissionId: number
 ): Promise<Document | null> {
   const rows = await execute<Document>(
-    `SELECT id, submission_id, document_id, status, created_by, created_at, updated_at, error
+    `SELECT ${DOCUMENT_COLUMNS}
      FROM dbo.documents
      WHERE submission_id = @submissionId
      ORDER BY id DESC`,
@@ -47,18 +56,27 @@ export async function getDocumentBySubmission(
 /**
  * Insert a Pending document row for a submission. Returns the new row so the
  * caller can hand its id to the background Google job.
+ *
+ * `courseTitle` / `reportStatus` are what staff typed in the Generate Document
+ * panel. They are optional so the legacy callers (and any row created before
+ * this feature) still work — such a row reads its title and status from the
+ * submission's own answers instead.
  */
 export async function createDocument(
   submissionId: number,
-  createdBy: number
+  createdBy: number,
+  courseTitle: string | null = null,
+  reportStatus: string | null = null
 ): Promise<Document> {
   const rows = await execute<Document>(
     dialect().insertReturning({
       table: "documents",
-      columns: ["submission_id", "status", "created_by"],
+      columns: ["submission_id", "status", "created_by", "course_title", "report_status"],
       returning: [
         "id",
         "submission_id",
+        "course_title",
+        "report_status",
         "document_id",
         "status",
         "created_by",
@@ -66,11 +84,46 @@ export async function createDocument(
         "updated_at",
         "error",
       ],
-      values: "@submissionId, 'Pending', @createdBy",
+      values: "@submissionId, 'Pending', @createdBy, @courseTitle, @reportStatus",
     }),
-    { submissionId, createdBy }
+    { submissionId, createdBy, courseTitle, reportStatus }
   );
   return rows[0];
+}
+
+/**
+ * Edit a row that has NOT been generated yet — the panel's Save on a draft that
+ * already exists. The `status = 'Pending' AND document_id IS NULL` condition is
+ * part of the statement, not a read-then-write in the caller, so a row that is
+ * being generated concurrently cannot have its inputs rewritten underneath the
+ * Google job. Returns null when nothing matched (the row was already used).
+ */
+export async function updateDocumentInputs(
+  dbId: number,
+  courseTitle: string,
+  reportStatus: string
+): Promise<Document | null> {
+  const rows = await execute<Document>(
+    dialect().updateReturning({
+      table: "documents",
+      set: "course_title = @courseTitle, report_status = @reportStatus, updated_at = SYSUTCDATETIME()",
+      where: "id = @dbId AND status = 'Pending' AND document_id IS NULL",
+      returning: [
+        "id",
+        "submission_id",
+        "course_title",
+        "report_status",
+        "document_id",
+        "status",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "error",
+      ],
+    }),
+    { dbId, courseTitle, reportStatus }
+  );
+  return rows[0] ?? null;
 }
 
 /**
@@ -78,14 +131,21 @@ export async function createDocument(
  */
 export async function markDocumentCompleted(
   dbId: number,
-  documentId: string
+  documentId: string,
+  placement?: { folderPath: string | null; fileName: string | null }
 ): Promise<void> {
   await execute(
     `UPDATE dbo.documents
      SET document_id = @documentId, status = 'Completed', error = NULL,
+         folder_path = @folderPath, file_name = @fileName,
          updated_at = SYSUTCDATETIME()
      WHERE id = @dbId`,
-    { dbId, documentId }
+    {
+      dbId,
+      documentId,
+      folderPath: placement?.folderPath ?? null,
+      fileName: placement?.fileName ?? null,
+    }
   );
 }
 
@@ -185,13 +245,14 @@ function queryDocuments(
   p: Record<string, unknown>
 ): Promise<ListDocumentRow[]> {
   return execute<ListDocumentRow>(
-    `SELECT d.id, d.submission_id, d.document_id, d.status, d.created_by,
-            d.created_at, d.updated_at, d.error,
+    `SELECT d.id, d.submission_id, d.course_title AS own_course_title, d.report_status AS own_report_status, d.document_id,
+            d.folder_path, d.file_name,
+            d.status, d.created_by, d.created_at, d.updated_at, d.error,
             s.public_id, s.school_id,
-            COALESCE(${dialect().submissionSchoolNameSubquery()}, sc.name) AS school_name,
+            ${dialect().coalesceColumn(dialect().submissionSchoolNameSubquery(), "sc.name")} AS school_name,
             ${dialect().submissionValueSubquery(STUDENT_NAME_LABEL)} AS student_name,
-            ${dialect().submissionValueSubquery(COURSE_TITLE_LABEL)} AS course_title,
-            ${dialect().submissionValueSubquery(PHASE1_RESULT_LABEL)} AS phase1_result
+            ${dialect().coalesceColumn("d.course_title", dialect().submissionValueSubquery(COURSE_TITLE_LABEL))} AS course_title,
+            ${dialect().coalesceColumn("d.report_status", dialect().submissionValueSubquery(PHASE1_RESULT_LABEL))} AS phase1_result
      FROM dbo.documents d
      JOIN dbo.submissions s ON s.id = d.submission_id
      LEFT JOIN dbo.schools sc ON sc.id = s.school_id
@@ -239,18 +300,83 @@ export async function getDocumentById(
     Object.assign(p, vis.params);
   }
   const rows = await execute<ListDocumentRow & { form_id: number }>(
-    `SELECT d.id, d.submission_id, d.document_id, d.status, d.created_by,
-            d.created_at, d.updated_at, d.error,
+    `SELECT d.id, d.submission_id, d.course_title AS own_course_title, d.report_status AS own_report_status, d.document_id,
+            d.folder_path, d.file_name,
+            d.status, d.created_by, d.created_at, d.updated_at, d.error,
             s.public_id, s.school_id, s.form_id,
-            COALESCE(${dialect().submissionSchoolNameSubquery()}, sc.name) AS school_name,
+            ${dialect().coalesceColumn(dialect().submissionSchoolNameSubquery(), "sc.name")} AS school_name,
             ${dialect().submissionValueSubquery(STUDENT_NAME_LABEL)} AS student_name,
-            ${dialect().submissionValueSubquery(COURSE_TITLE_LABEL)} AS course_title,
-            ${dialect().submissionValueSubquery(PHASE1_RESULT_LABEL)} AS phase1_result
+            ${dialect().coalesceColumn("d.course_title", dialect().submissionValueSubquery(COURSE_TITLE_LABEL))} AS course_title,
+            ${dialect().coalesceColumn("d.report_status", dialect().submissionValueSubquery(PHASE1_RESULT_LABEL))} AS phase1_result
      FROM dbo.documents d
      JOIN dbo.submissions s ON s.id = d.submission_id
      LEFT JOIN dbo.schools sc ON sc.id = s.school_id
      WHERE ${clauses.join(" AND ")}`,
     p
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * Delete a document row REGARDLESS of status — the admin "Remove" action
+ * (docs/plans/document-naming.md §13).
+ *
+ * ★ Deliberately unlike `deleteDocumentRow` below, which refuses a generated
+ * row because the row is the only thing pointing at its Drive file. This one is
+ * only ever called AFTER that file has been trashed, so the invariant holds:
+ * the file is gone from the user's view before the pointer to it is.
+ *
+ * Returns false when nothing matched, so the route can answer 404.
+ */
+export async function deleteDocumentRowForced(dbId: number): Promise<boolean> {
+  const rows = await execute<{ id: number }>(
+    dialect().deleteReturning({
+      table: "documents",
+      where: "id = @dbId",
+      returning: ["id"],
+    }),
+    { dbId }
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Delete a document row that has NOT been generated yet — the edit drawer's
+ * Delete, for a row staff added by mistake.
+ *
+ * The same `status = 'Pending' AND document_id IS NULL` guard as
+ * `updateDocumentInputs`, and for the same reason: once a row has produced a
+ * document it is the record of a file that exists in Drive, and deleting the row
+ * would orphan that file with nothing pointing at it. Returns false when nothing
+ * matched, so the route can answer 409 rather than pretending it deleted
+ * something.
+ */
+export async function deleteDocumentRow(dbId: number): Promise<boolean> {
+  const rows = await execute<{ id: number }>(
+    dialect().deleteReturning({
+      table: "documents",
+      where: "id = @dbId AND status = 'Pending' AND document_id IS NULL",
+      returning: ["id"],
+    }),
+    { dbId }
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Read a row for the GENERATOR, by id and with no scope filter — the route has
+ * already authorized the caller against the row's submission before handing the
+ * id over, and the background job has no request to scope with.
+ *
+ * Returns the raw row (not the enriched projection): the generator needs this
+ * row's OWN `course_title` / `report_status`, and a COALESCE onto the
+ * submission's answers would hide the difference between "staff typed this" and
+ * "legacy row, read the answer".
+ */
+export async function getDocumentRowForGeneration(dbId: number): Promise<Document | null> {
+  const rows = await execute<Document>(
+    `SELECT ${DOCUMENT_COLUMNS} FROM dbo.documents WHERE id = @dbId`,
+    { dbId }
   );
   return rows[0] ?? null;
 }
@@ -267,4 +393,33 @@ export async function listDocumentsBySubmission(
   submissionId: number
 ): Promise<ListDocumentRow[]> {
   return queryDocuments(["d.submission_id = @submissionId"], { submissionId });
+}
+
+/**
+ * Persist the name and folder for a row that was generated BEFORE those columns
+ * existed (docs/plans/document-naming.md §4.4).
+ *
+ * ★ The plan said "no backfill is possible, because the folder at the time is
+ * unknowable". That is true of the *folder*, and it stays true — `folderPath` is
+ * passed as null unless the caller genuinely knows it. It is NOT true of the
+ * NAME: Drive still holds the file, and `files.get` returns its real name. So a
+ * legacy row can be completed from the source of truth rather than guessed.
+ *
+ * The caller decides when to pay for the Drive call; this only records the
+ * result. `file_name` is only written when it is still NULL, so a row that has
+ * since been regenerated (and therefore already has a name) is never overwritten
+ * with a stale one.
+ */
+export async function recordDocumentPlacement(
+  dbId: number,
+  placement: { fileName: string | null; folderPath: string | null }
+): Promise<void> {
+  await execute(
+    `UPDATE dbo.documents
+     SET file_name = COALESCE(file_name, @fileName),
+         folder_path = COALESCE(folder_path, @folderPath),
+         updated_at = SYSUTCDATETIME()
+     WHERE id = @dbId`,
+    { dbId, fileName: placement.fileName, folderPath: placement.folderPath }
+  );
 }

@@ -82,7 +82,7 @@ describe("the visibility rule is written once", () => {
   });
 
   it("the predicate narrows with an OR of public-or-granted", () => {
-    // The shape matters: `visibility = 'public' OR EXISTS (â€¦approved)`.
+    // The shape matters: `visibility = 'public' OR EXISTS (…approved)`.
     expect(PREDICATE).toContain("visibility = 'public'");
     expect(PREDICATE).toContain("fa.status = 'approved'");
   });
@@ -400,7 +400,7 @@ describe("the audit log", () => {
 // -----------------------------------------------------------------------------
 describe("per-account access (the Edit User drawer)", () => {
   it("★ refuses to remove access on a PUBLIC form", () => {
-    // ★ The reason this is a separate function from `decideFormAccess(â€¦ "revoke")`.
+    // ★ The reason this is a separate function from `decideFormAccess(… "revoke")`.
     // On a public form every internal member can read it regardless of any row,
     // so the removal would appear to succeed while changing nothing — the admin
     // would watch the row vanish and the person would still open the form.
@@ -418,7 +418,7 @@ describe("per-account access (the Edit User drawer)", () => {
     // holds no row — so its list is legitimately empty. Deriving "forms they can
     // read" would offer a Remove button for rows that do not exist.
     expect(DATA).toMatch(/FROM dbo\.form_access a[\s\S]{0,200}WHERE a\.user_id = @userId/);
-    // â€¦and it must NOT consult the visibility predicate.
+    // …and it must NOT consult the visibility predicate.
     const fn = DATA.slice(DATA.indexOf("export async function listAccessForUser"));
     const body = fn.slice(0, fn.indexOf("\n}"));
     expect(body, "listAccessForUser consults the predicate — it should list rows only").not.toContain(
@@ -520,7 +520,7 @@ describe("per-account grants (the Forms checkbox list)", () => {
     // into the submitted set. The list offers no checkbox for a public form, so
     // the admin could not see or clear it — and the server refuses a grant on a
     // public form with 409, so every Save on that account failed with "Form #1
-    // is publicâ€¦" and NOTHING was written. Five School Contacts were affected.
+    // is public…" and NOTHING was written. Five School Contacts were affected.
     const drawer = clientSource("pages/admin/AdminSettings.tsx");
     // Whitespace-tolerant: the file is CRLF on Windows, so a literal "\n" in the
     // needle would match nothing and the assertion would pass vacuously.

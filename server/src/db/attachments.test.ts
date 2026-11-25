@@ -147,31 +147,42 @@ describe("submission_links is a child of submissions on both dialects", () => {
   });
 });
 
-describe("submissionHasAttachmentsSubquery — the grid marker (§3.7)", () => {
-  // The marker is 1 when the submission has an attachment OR a link. Both halves
-  // must be present on both engines: dropping either one produces a marker that
-  // is silently wrong for exactly one kind of material, which no test elsewhere
-  // would notice.
+describe("submissionHasDocumentSubquery — the grid marker (§15)", () => {
+  // ★ Changed 2026-11-17: the marker used to mean "has an attachment or a link".
+  // It now means "a document has been GENERATED", so the question moved to
+  // `documents` and must count only rows that actually produced a file — a
+  // `Pending` row is a request, not a document.
   const canonical = (sql: string) => sql.replaceAll("dbo.", "").replace(/\s+/g, " ").trim();
 
-  it("asks about BOTH child tables, with EXISTS rather than COUNT", () => {
-    for (const sql of [sqlserverDialect.submissionHasAttachmentsSubquery(), tursoDialect.submissionHasAttachmentsSubquery()]) {
-      expect(sql).toMatch(/EXISTS \(SELECT 1 FROM (?:dbo\.)?submission_attachments sa WHERE sa\.submission_id = s\.id\)/);
-      expect(sql).toMatch(/EXISTS \(SELECT 1 FROM (?:dbo\.)?submission_links sl WHERE sl\.submission_id = s\.id\)/);
+  it("asks about documents that have PRODUCED a file", () => {
+    for (const sql of [sqlserverDialect.submissionHasDocumentSubquery(), tursoDialect.submissionHasDocumentSubquery()]) {
+      expect(sql).toMatch(/EXISTS \(SELECT 1 FROM (?:dbo\.)?documents d/);
+      expect(sql).toMatch(/d\.submission_id = s\.id/);
+      // The distinction that makes the marker honest.
+      expect(sql).toMatch(/d\.document_id IS NOT NULL/);
       expect(sql).not.toMatch(/COUNT\(/);
       // A correlated scalar subquery, so the caller can append `AS <alias>`.
       expect(sql.startsWith("(") && sql.endsWith(")")).toBe(true);
     }
   });
 
+  it("no longer consults attachments or links", () => {
+    // The old rule. If either table reappears here, the marker has drifted back
+    // to meaning something other than "a document was generated".
+    for (const sql of [sqlserverDialect.submissionHasDocumentSubquery(), tursoDialect.submissionHasDocumentSubquery()]) {
+      expect(sql).not.toMatch(/submission_attachments/);
+      expect(sql).not.toMatch(/submission_links/);
+    }
+  });
+
   it("is the same statement on both engines, apart from the dbo. qualifier", () => {
-    expect(canonical(tursoDialect.submissionHasAttachmentsSubquery())).toBe(
-      canonical(sqlserverDialect.submissionHasAttachmentsSubquery())
+    expect(canonical(tursoDialect.submissionHasDocumentSubquery())).toBe(
+      canonical(sqlserverDialect.submissionHasDocumentSubquery())
     );
   });
 
   it("the Turso copy carries no dbo. qualifier for the driver to rewrite", () => {
-    expect(tursoDialect.submissionHasAttachmentsSubquery()).not.toMatch(/dbo\./);
+    expect(tursoDialect.submissionHasDocumentSubquery()).not.toMatch(/dbo\./);
   });
 });
 

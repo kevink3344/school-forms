@@ -79,6 +79,15 @@ export const sqlserverDialect: Dialect = {
     );
   },
 
+  selectFirstRow({ select, from, where, orderBy }) {
+    return (
+      `SELECT TOP 1 ${select}\n` +
+      `     FROM ${from}\n` +
+      `     ${where}\n` +
+      `     ORDER BY ${orderBy}`
+    );
+  },
+
   upsertSetting() {
     return (
       `MERGE dbo.app_settings AS target\n` +
@@ -155,9 +164,12 @@ export const sqlserverDialect: Dialect = {
     );
   },
 
+  coalesceColumn(column, fallback) {
+    return `COALESCE(${column}, ${fallback})`;
+  },
+
   submissionLinkLabelSubquery() {
-    // The SQL Server half of the grid's link text
-    // (docs/plans/submission-link-label.md).
+    // The SQL Server half of the grid's link text (docs/plans/submission-link-label.md).
     //
     // `OPENJSON` is what makes "the order in the JSON array" the order that is
     // read: `je.[key]` is the element's index, so the admin's selection order
@@ -184,13 +196,18 @@ export const sqlserverDialect: Dialect = {
     );
   },
 
-  submissionHasAttachmentsSubquery() {
-    // The SQL Server half of the grid's "this row has attachments or links"
-    // marker (docs/plans/staff-attachments.md §3.7). Shared text, not a dialect
+  submissionHasDocumentSubquery() {
+    // The SQL Server half of the grid's "this row has a generated document"
+    // marker (docs/plans/document-naming.md §15). Shared text, not a dialect
     // difference, but declared here so the two engines cannot drift.
+    //
+    // ★ A document counts only when it has actually been PRODUCED
+    // (`document_id IS NOT NULL`). A `Pending` row is a request, not a document —
+    // marking it would put a paperclip on a submission whose document does not
+    // exist yet, which is the opposite of what the marker is for.
     return (
-      `(CASE WHEN EXISTS (SELECT 1 FROM dbo.submission_attachments sa WHERE sa.submission_id = s.id)\n` +
-      `           OR EXISTS (SELECT 1 FROM dbo.submission_links sl WHERE sl.submission_id = s.id)\n` +
+      `(CASE WHEN EXISTS (SELECT 1 FROM dbo.documents d\n` +
+      `                 WHERE d.submission_id = s.id AND d.document_id IS NOT NULL)\n` +
       `        THEN 1 ELSE 0 END)`
     );
   },

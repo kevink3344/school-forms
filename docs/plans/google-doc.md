@@ -1,11 +1,24 @@
 # Google Document Generation — Implementation Plan
 
-> **Status:** Approved design (implement)
-> **Date:** 2026-08-29
-> **Goal:** When a staff member checks a staff-only **"Generate document"**
-> checkbox on a submission and saves, the app creates a **Google Doc** from the
-> existing template, fills its **inline `Label:`** placeholders with the
-> submission's answers, and records it in a new **`Documents`** table.
+> **Status:** Implemented (2026-08-29) · **Revised 2026-11-06 — multi-document
+> panel (§16) is IMPLEMENTED.** Generation is now an explicit, **one-shot** action
+> on each row of a "Generate Document" panel; only an admin may generate a row
+> again. Read §16 first; §1–§3, §6–§9 and §13 are marked where they are superseded.
+> **Date:** 2026-08-29 (rev. 2026-11-06)
+> **Goal:** A staff member opens a submission and works in a dedicated
+> **"Generate Document"** panel. There they add **one row per document they
+> need** (a **Course Title** they type, plus a **Status** such as `Met` /
+> `Not Met`), and **Generate** any row on its own. Each generation creates a
+> **Google Doc** from the existing template, fills its **inline `Label:`**
+> placeholders, and records the result against that row in the **`Documents`**
+> table.
+
+> **★ Read §16 first if you are implementing.** Sections 1–15 describe the
+> shipped single-document design (one staff-only "Generate document" checkbox →
+> at most one doc per submission). §16 replaces the trigger, the data model and
+> the panel UI with the multi-row design the brief in §16.1 asks for; everything
+> that is *not* named in §16.4 (the Google plumbing in §4, the label mapping in
+> §5, the PDF export, the settings gate) is unchanged and still authoritative.
 
 ---
 
@@ -34,6 +47,11 @@ This plan supersedes `docs/features/create-doc.md`. Three decisions were made:
 ---
 
 ## 1. Purpose
+
+> **Superseded by §16 (2026-11-06).** The trigger described here — one staff-only
+> checkbox per submission — is replaced by the multi-row **Generate Document**
+> panel. This section is kept because §4, §5 and §10 still describe the Google
+> side exactly as it runs today.
 
 Staff reviewing a submission can tick a per-submission staff-only checkbox,
 **"Generate document"**. On save, the app:
@@ -114,6 +132,13 @@ export interface Document {
 ---
 
 ## 3. Trigger point
+
+> **Superseded by §16.5–§16.6 (2026-11-06).** The trigger is now the per-row
+> **Generate** button (`POST /api/documents/:id/generate`); `maybeGenerateDocument`
+> and the staff-save hook are removed. What survives from this section is the
+> *reason* the hook had to be tolerant (a fire-and-forget job must never break the
+> save) and the `Number(...)` comparison lesson below, which still applies to any
+> id comparison in the new routes.
 
 The trigger is the **staff-only save** of the submission's answers — the existing
 `PUT /api/submissions/:publicId/values` in `server/src/routes/submissions.ts`
@@ -323,6 +348,12 @@ export async function generateDocument(submission, values, createdBy) {
 
 ## 5. Label → value mapping
 
+> **Revised by §16.4 (2026-11-06).** `Course Title:` and `Phase 1 Result:` now
+> read the **document row's own** `course_title` / `report_status` — the values
+> staff typed in the Generate Document panel — instead of the form's
+> `Next Course in Sequence` / `Did Student meet criteria?` fields. The table below
+> is the fallback still used for rows created under the old checkbox design.
+
 The template's inline labels and their **confirmed** answer sources are:
 
 | Template label | Source | Notes |
@@ -461,6 +492,11 @@ export async function maybeGenerateDocument(submissionId: number, createdBy: num
 
 ## 8. API surface
 
+> **Superseded by §16.6 (2026-11-06).** The staff-save trigger row is gone; the
+> document routes are now `POST /api/documents`, `PUT /api/documents/:id` and
+> `POST /api/documents/:id/generate`, alongside the retry/regenerate/PDF routes
+> listed here.
+
 | Method | Route | Auth | Purpose |
 | ------ | ----- | ---- | ------- |
 | `PUT` | `/api/submissions/:publicId/values` | staff/admin | Existing trigger — calls `maybeGenerateDocument` after a staff-only save. |
@@ -485,6 +521,11 @@ app.use("/api/documents", documentsRouter);
 ---
 
 ## 9. Client UI
+
+> **Superseded by §16.8 (2026-11-06).** The document lines no longer live inside
+> the Staff-only fields card; they are the standalone **Generate Document** card
+> between Staff-only fields and Attachments. The types and API helpers below are
+> still the right shape and are extended in §16.10.
 
 ### 9.1 `client/src/types/index.ts`
 
@@ -587,6 +628,9 @@ vars are now unused.
 
 ## 13. Verification
 
+> **Superseded by §16.11 (2026-11-06).** Kept as the baseline checks that still
+> apply (typechecks, live-DB row, template filling, failure handling).
+
 - Server + client typechecks pass.
 - Against live Azure SQL: after a staff-only save with "Generate document"
   checked, `GET /api/submissions/:publicId/documents` returns a row; after the
@@ -597,3 +641,542 @@ vars are now unused.
   staff save still returns `200`.
 - End-to-end on a browser: check "Generate document" → Save staff fields →
   badge shows `Pending` then `Completed`, and the doc link opens.
+
+---
+
+## 16. Revised design — the multi-document panel (2026-11-06)
+
+> **Status:** Proposed — supersedes §1–§3, §6–§9 and §13 of this plan where they
+> disagree. The Google plumbing (§4), the label mapping (§5), the PDF export and
+> the `documents_link` gate survive unchanged.
+
+### 16.1 What was asked
+
+> *"Right now, one document is generated when staff selects generate document
+> from a staff only field. However, staff need to be able to generate more than
+> one document. What I propose is a new panel below Staff Fields but above
+> Attachments titled 'Generate Document' (but only if enabled in Settings).
+> Staff can click 'Add Pending' and can enter a Course Title such as 'Math I',
+> and select a Status, such as 'Met/Not Met', and Save. Once saved a toggle
+> button will appear to the right on that row with the column title 'Generate'.
+> If they generate the document, the toggle will disappear and the 'View PDF'
+> button will appear. They can do this for more than one document but each time
+> the Title is whatever text they want to enter, like 'Spanish I'. Each toggle
+> can generate the document for its own row only."*
+
+> *"Staff can only generate the document once. Only an admin can override."*
+
+Restated as requirements:
+
+| # | Requirement |
+| --- | --- |
+| **R1** | A new card titled **"Generate Document"** sits **below Staff-only fields** and **above Attachments** on the submission detail page. |
+| **R2** | The card is rendered **only when the feature is enabled in Settings**. |
+| **R3** | **"Add Pending"** adds a new row to the panel. The row takes a **Course Title** (free text, e.g. `Math I`, `Spanish I`) and a **Status** (a `Met` / `Not Met` choice). |
+| **R4** | The row is **saved** before it can be generated — a row that exists only in the browser has no **Generate** control. |
+| **R5** | A saved, not-yet-generated row shows a **Generate** control in a column headed **"Generate"**, at the right-hand end of the row. |
+| **R6** | Pressing **Generate** generates **only that row's** document. The **Generate** control then disappears and a **"View PDF"** control appears in its place. |
+| **R7** | A submission may hold **any number of rows**, each producing its own document. |
+| **R8** | The **Course Title** is whatever text staff type — it is **not** read from a form field. |
+| **R9** | The **Status** feeds the template's `Phase 1 Result:` label (`Met` / `Not Met`). |
+| **R10** | The old trigger — a staff-only checkbox labelled "Generate document" that generated one doc on save — **goes away**. |
+| **R11** | A row is generated **once**. After that only an **admin** may generate it again (override); staff lose the control entirely. See §16.2. |
+
+**Why the old design cannot simply be extended.** It is idempotent *by
+submission*: `generateDocument()` returns early if any `Pending`/`Completed` row
+exists (`server/src/google/docs.ts`, §7 of this plan), and `documents` has no
+notion of *which* document a row is. Two rows would therefore be two rows for
+one doc — the second Generate would silently do nothing. Both the table and the
+orchestrator have to become row-scoped (§16.3, §16.5).
+
+### 16.2 The states of a row
+
+The panel is a small state machine per row. This is the whole UI contract:
+
+| Row state | How it is reached | Course Title | Status | Right-hand control |
+| --- | --- | --- | --- | --- |
+| **Draft** (unsaved) | "Add Pending" | editable input | editable select | **Save** / **Cancel** |
+| **Pending** (saved, no doc) | **Save** on a draft | read-only text | read-only text | **Generate** |
+| **Generating** | **Generate** pressed | read-only text | read-only text | spinner, disabled |
+| **Completed** | Google call succeeded | read-only text | read-only text | **View PDF** (staff, admin: + **Regenerate**) |
+| **Failed** | Google call failed | read-only text | read-only text | **Retry** (staff, admin: + **Regenerate**) (+ error text below the row) |
+
+The brief names two of these ("toggle" and "View PDF"); the other three are the
+states the existing code already has to handle (`Pending`/`Failed` rows and the
+poll that advances them), kept so a failure is never a dead end.
+
+> **"Toggle"** is read as **an action button that fires once**, not a switch that
+> stays on: R6 says it *disappears* when used, and a control that vanishes cannot
+> be a toggle. It is rendered as a small pill button labelled **Generate** in the
+> **Generate** column — the same visual weight as the existing `View PDF` /
+> `Retry` badge buttons on this page, so the two states are the same shape in the
+> same place.
+
+#### One generation per row; only an admin may override (R11)
+
+> *"Staff can only generate the document once. Only an admin can override."*
+
+Generation is **one-shot**. Once a row has been generated — `Completed`, or
+`Failed` after an attempt — a **staff** member can no longer generate it again;
+the row is a record of a document that now exists, and the only staff action is
+**View PDF**. An **admin** may override and generate it again, which makes a
+fresh copy from the row's current inputs.
+
+| Actor | Row is `Pending` (never generated) | Row is `Completed` | Row is `Failed` |
+| --- | --- | --- | --- |
+| **Staff** | **Generate** | **View PDF** only | **View PDF** only if a `document_id` exists; otherwise nothing — an admin must override |
+| **Admin** | **Generate** | **View PDF** + **Regenerate** | **Retry** + **Regenerate** |
+
+"Generated" is decided by `document_id IS NOT NULL OR status <> 'Pending'`, i.e.
+an attempt was made — a `Failed` row has been *used up* too, because the failure
+is usually the Drive folder or the credentials, and a staff member retrying it
+forever is not a workflow. The server enforces this (`403` for a non-admin on a
+used-up row); the client only decides which control to draw. There is no extra
+column: `status` + `document_id` already carry the fact.
+
+### 16.3 Data model — `dbo.documents` gains two columns
+
+One row **is** one pending document from the moment it is saved, so the row
+carries its own inputs. No second table is needed.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `course_title` | `NVARCHAR(200) NULL` | What staff typed. `NULL` on rows created by the old checkbox (kept for history). |
+| `report_status` | `NVARCHAR(20) NULL` | `Met` / `Not Met`. **Not** called `status` — that column already exists and means `Pending`/`Completed`/`Failed`. |
+
+`document_id`, `status`, `created_by`, `created_at`, `updated_at` and `error`
+keep their current meaning; `status` now defaults to **`Pending`** because a row
+is created by a save, not by a tick.
+
+#### DDL — appended to `DDL_STATEMENTS` in `server/src/db/schema.ts` (idempotent)
+
+```sql
+IF COL_LENGTH('dbo.documents', 'course_title') IS NULL
+  ALTER TABLE dbo.documents ADD course_title NVARCHAR(200) NULL;
+IF COL_LENGTH('dbo.documents', 'report_status') IS NULL
+  ALTER TABLE dbo.documents ADD report_status NVARCHAR(20) NULL;
+```
+
+No CHECK constraint on `report_status`: the label that lands in the template is
+`Phase 1 Result:`, and a district that later wants `Met with Distinction` should
+not need a migration. Validation lives in the API schema (§16.6), which is where
+a bad value can still be rejected with a message.
+
+> **The `documents` table is already in `SUBMISSION_CHILD_TABLES`**
+> (`server/src/db/queries.ts`), so the permanent-delete census and
+> `submissions-archive.test.ts` need no change. Two columns on an existing child
+> table do not add a delete path.
+
+#### Types
+
+```ts
+// server/src/db/schema.ts
+export const REPORT_STATUSES = ["Met", "Not Met"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+export interface Document {
+  id: number;
+  submission_id: number;
+  course_title: string | null;   // NEW
+  report_status: string | null;  // NEW
+  document_id: string | null;
+  status: DocumentStatus;
+  created_by: number | null;
+  created_at: Date;
+  updated_at: Date;
+  error: string | null;
+}
+```
+
+`ListDocumentRow` keeps `course_title` / `phase1_result` as **derived** columns
+for the Documents list page (§16.7). They are now read as
+`COALESCE(d.course_title, <submission answer>)` and
+`COALESCE(d.report_status, <submission answer>)` in `queryDocuments()` and
+`getDocumentById()` (`server/src/db/documents.ts`), so old rows keep showing the
+answer-derived values and new rows show their own.
+
+### 16.4 What changes, and what does not
+
+| Area | Change |
+| --- | --- |
+| `google/docs.ts` — `buildLabelMappings` (§5) | **Takes the row.** `Course Title:` ← `doc.course_title`; `Phase 1 Result:` ← `doc.report_status`. `Student Name:`, `School Name:` and `Date:` are unchanged. |
+| `google/docs.ts` — `buildDocumentName` (§4.1) | **Takes the row.** `<Submission ID>-<Student Name>-<Course Title>-<Report Status>`, e.g. `CDM2-00001-Amy Anderson-Math I-Met`. Falls back to the old three-part name when `course_title` is `NULL` (legacy rows). |
+| `google/docs.ts` — `generateDocument` (§7) | **Row-scoped.** `generateDocument(dbId, createdBy)`. Idempotent *by row*: a row that is already `Completed` is returned untouched; `Pending`/`Failed` rows are (re)run. **The caller decides whether a re-run is allowed** — see the one-shot rule below. |
+| `google/docs.ts` — `regenerateDocument` | Unchanged in spirit (forces a fresh copy) but reuses the row's own title/status. **Admin-only**, and now the explicit override path (§16.2 R11). |
+| `google/docs.ts` — `maybeGenerateDocument` (§3) | **Deleted**, along with `readCheckbox`. |
+| `routes/submissions.ts` | The two `maybeGenerateDocument(...)` calls (single PUT and bulk PUT) are **removed**. The bulk grid editor no longer generates anything. |
+| `routes/documents.ts` | New `POST /` (create a row) and `PUT /:id` (edit a not-yet-generated row); `POST /:id/generate` replaces the old implicit trigger; `retry` and `regenerate` keep their paths. |
+| `db/queries.ts` — `getSubmissionDetail` | Adds `documents_enabled` (see §16.6) so the card renders from a server verdict. |
+| `client/.../StaffSubmissionDetail.tsx` | The in-card document lines (§9.3) move out into the new `GenerateDocumentsCard` (§16.8). |
+| Settings | **No new setting.** The existing `documents_link` role list is the "enabled in Settings" switch (R2). See the note in §16.6. |
+| Template, Drive folders, OAuth, PDF export, Slack alerts | Unchanged. |
+
+### 16.5 Orchestrator — row-scoped generation
+
+```ts
+/**
+ * Generate the Google Doc for ONE documents row. Idempotent per row: a Completed
+ * row is left alone; a Pending/Failed row is (re)generated from its own
+ * course_title + report_status.
+ */
+export async function generateDocument(dbId: number, createdBy: number): Promise<void> {
+  const doc = await getDocumentByIdForGeneration(dbId);   // unscoped: caller already authorized
+  if (!doc) return;
+  if (doc.status === "Completed") return;                 // already done — nothing to do
+  await markDocumentPending(dbId);
+  await runGeneration(doc.submission_id, dbId);
+}
+```
+
+`runGeneration(submissionId, dbId)` keeps its current shape and error handling
+(mark `Completed` with the Drive id, or `Failed` with the message, plus the Slack
+alert) and gains one step: it loads the row and passes it to
+`buildLabelMappings` / `buildDocumentName`.
+
+> **`createdBy` is no longer the row's author.** The author is stamped when the
+> row is created (`POST /api/documents`); generation only records *who pressed
+> Generate* in the Slack alert. Keeping `created_by` stable means the audit trail
+> still answers "who asked for this document", which is the question it was added
+> for.
+
+**One-shot guard (R11).** The orchestrator stays dumb — it generates whatever row
+it is handed. The *policy* lives in one exported predicate that both the route and
+the client read, so the two can never disagree:
+
+```ts
+/** Has this row already been generated (or attempted)? */
+export function documentIsUsed(doc: { status: DocumentStatus; document_id: string | null }): boolean {
+  return doc.status !== "Pending" || !!doc.document_id;
+}
+
+/** May this actor generate this row? Staff: only an unused row. Admin: always. */
+export function canGenerateDocument(
+  doc: { status: DocumentStatus; document_id: string | null },
+  role: string
+): boolean {
+  return role === "admin" || !documentIsUsed(doc);
+}
+```
+
+`POST /:id/generate` answers **`403`** ("This document has already been
+generated. Ask an administrator to regenerate it.") when the caller is not an
+admin and the row is used. `POST /:id/retry` and `POST /:id/regenerate` are
+**admin-only** — they are the override, and a staff member who could press Retry
+would have a second generation path that bypasses the rule.
+
+### 16.6 API surface (replaces the table in §8)
+
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/submissions/:publicId/documents` | staff/admin, `documents_link` | The card's rows (already exists). |
+| `POST` | `/api/documents` | staff/admin, `documents_link` | **Create a row.** Body `{ submission_id, course_title, report_status }`. Returns the `Pending` row. |
+| `PUT` | `/api/documents/:id` | staff/admin, `documents_link` | **Edit a row that has not been generated** (`status = 'Pending'` and `document_id IS NULL`). Body `{ course_title, report_status }`. `409` once generated — the row is a record of a document that exists, so its inputs are frozen. |
+| `POST` | `/api/documents/:id/generate` | staff/admin, `documents_link` | **Generate this row.** Fire-and-forget; returns the row as `Pending`. **`403`** for a non-admin on a row that has already been generated (§16.2 R11). |
+| `POST` | `/api/documents/:id/retry` | **admin only**, `documents_link` | Override: re-attempt a `Failed` row (was staff/admin). |
+| `POST` | `/api/documents/:id/regenerate` | **admin only**, `documents_link` | Override: force a fresh copy from the row's current inputs (was staff/admin). |
+| `GET` | `/api/documents/:id/pdf` | staff/admin, `documents_link` | Stream the PDF for **View PDF** (unchanged). |
+
+Validation (`server/src/schemas.ts`):
+
+```ts
+export const createDocumentSchema = z.object({
+  submission_id: z.coerce.number().int().positive(),
+  course_title: z.string().trim().min(1, "Course Title is required").max(200),
+  report_status: z.enum(REPORT_STATUSES),
+});
+export const updateDocumentSchema = createDocumentSchema.omit({ submission_id: true });
+```
+
+Every route re-derives the scope from `documentScope(req.user!)`, exactly like
+the existing handlers, so a row can only be created, edited or generated on a
+submission the caller can already open.
+
+**"Enabled in Settings" (R2).** No new key is introduced. `documents_link` is
+already the Documents feature's switch — it gates the sidebar link, the
+`/api/documents` endpoints (`documentsEnabled` middleware) and, today, the
+document lines on the detail page (`useDocumentsEnabled`). Adding a second key
+would create the same "two switches disagree" defect that
+`routes/settings.ts` L32–35 documents for `menu_items.documents`. The card is
+therefore shown when **`documents_link` includes the viewer's role**, which is
+what the admin's existing Documents Link panel already controls. `getSubmissionDetail`
+returns it as `documents_enabled` so the page renders from one server verdict
+rather than a client-side re-derivation.
+
+### 16.7 Documents list page
+
+`StaffDocuments.tsx` keeps its `Course Title` and `Phase I Result` columns, now
+fed by the row's own values (§16.3). Two rows for one submission therefore show
+as two lines with different courses — which is the point of the feature, and
+also means the list page needs no new column.
+
+### 16.8 Client — `client/src/components/GenerateDocumentsCard.tsx` (new)
+
+Placed in `StaffSubmissionDetail.tsx` **between** the Staff-only fields card and
+`<AttachmentsCard>`:
+
+```tsx
+{detail.documents_enabled && (
+  <GenerateDocumentsCard
+    submissionId={detail.id}
+    documents={detail.documents}
+    onChanged={refreshDocuments}   // re-fetch, so the poll below sees new rows
+  />
+)}
+```
+
+The card itself:
+
+```
+┌ Generate Document ──────────────────────────────────── Staff only ┐
+│ Documents are created in this form's Google Drive folder.         │
+│                                                                   │
+│  [Add Pending]                                                  │
+│                                                                   │
+│  Course Title              Status          Generate               │
+│  ─────────────────────────────────────────────────────────────    │
+│  Math I                    Met             [ Generate ]           │
+│  Spanish I                 Not Met         ⟳ generating…          │
+│  Biology I                 Met             [ View PDF ]           │
+│  Algebra II                Not Met         [ View PDF ]           │
+│                                            ⚠ see an administrator │
+│  [ Math III ]  [ Met ▾ ]   [ Save ] [ Cancel ]                    │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+(For an **admin** the last two rows also carry **Regenerate**, and a `Failed` row
+carries **Retry** — see §16.2 R11.)
+
+- **Row model.** `documents` from the detail payload, plus at most one local
+  draft (`{ course_title, report_status }`) held in component state. "+ Add
+  Pending" opens the draft row at the **bottom** of the table; **Save** posts it
+  and closes the draft; **Cancel** discards it. Only one draft at a time — two
+  half-filled rows on a page that also has a Save button is a way to lose work.
+- **Generate** calls `api.generateDocument(id)`, optimistically sets that row to
+  `Pending`, and lets the existing poll (§9.3, `anyPendingDocument`) advance it to
+  `Completed`/`Failed`. **View PDF** reuses the existing `PdfViewerDrawer` and
+  `api.getDocumentPdfSrc(id)`.
+- **One-shot controls (R11).** The right-hand cell is drawn from
+  `canGenerateDocument(doc, user.role)` (the same predicate the server enforces):
+  an unused row shows **Generate** to everyone; a used row shows only **View PDF**
+  to staff, and **View PDF** + **Regenerate** (plus **Retry** when `Failed`) to an
+  admin. A staff member who somehow calls the endpoint anyway gets the server's
+  `403`, rendered under that row.
+- **Errors** are per row (`error` from the API), rendered under the row that
+  failed, not as a page-level banner — one failed document must not blank a page
+  the staff member is still working in.
+- **Accessibility.** The table is a real `<table>` with `<th scope="col">` for
+  *Course Title*, *Status* and *Generate*; the Generate control is a `<button>`
+  whose accessible name includes the course (`Generate document for Math I`), so
+  a screen-reader user can tell the rows apart.
+
+### 16.9 Migration of existing data
+
+Rows already generated under the checkbox design keep working: their
+`course_title`/`report_status` are `NULL`, so §16.4's fallbacks read the
+submission's answers exactly as today, and they render as **Completed** rows in
+the new card with a **View PDF** control. No backfill is needed — and none is
+possible in general, because the old design stored no per-document title.
+
+**One decision to confirm (D8):** the old staff-only *"Generate document"*
+checkbox on form CDM2 (field id 36) is now inert. Options are to leave it (it
+still saves as an answer, it just no longer generates) or to hide it from the
+designer. Recommendation: **leave it**, and remove it by hand from the forms that
+use it — deleting a form field is a data-destroying operation this plan should
+not do automatically.
+
+### 16.10 Files to create / modify (delta on §11)
+
+**Create**
+- `client/src/components/GenerateDocumentsCard.tsx` — the panel (§16.8).
+
+**Modify**
+- `server/src/db/schema.ts` — two `ALTER TABLE` statements, `REPORT_STATUSES`,
+  `Document` fields.
+- `server/src/db/documents.ts` — `createDocument` takes the title/status;
+  `updateDocument`; `getDocumentByIdForGeneration`; `COALESCE` projections.
+- `server/src/db/queries.ts` — `documents_enabled` on `SubmissionDetail`.
+- `server/src/google/docs.ts` — row-scoped `generateDocument`, mapping/name
+  builders take the row, delete `maybeGenerateDocument` + `readCheckbox`.
+- `server/src/routes/documents.ts` — `POST /`, `PUT /:id`, `POST /:id/generate`.
+- `server/src/routes/submissions.ts` — remove both `maybeGenerateDocument` calls.
+- `server/src/schemas.ts` — `createDocumentSchema`, `updateDocumentSchema`.
+- `server/src/swagger.ts` + `server/src/routes/inventory.ts` — the three new routes.
+- `client/src/types/index.ts` — `Document.course_title`, `Document.report_status`,
+  `SubmissionDetail.documents_enabled`.
+- `client/src/lib/api.ts` — `createDocument`, `updateDocument`, `generateDocument`.
+- `client/src/pages/staff/StaffSubmissionDetail.tsx` — swap the in-card document
+  lines for `<GenerateDocumentsCard>`.
+
+### 16.11 Verification
+
+- Server + client typecheck and `npm test` pass; `submissions-archive.test.ts`
+  is unchanged and still green (no new child table).
+- Against the live database: both new columns exist and pre-existing rows read
+  `NULL` for both.
+- End-to-end in a browser: add two rows (`Math I`/`Met`, `Spanish I`/`Not Met`) →
+  both show **Generate** → generate the first → its control becomes **View PDF**
+  while the second still shows **Generate** → open both PDFs and confirm each
+  contains its own `Course Title:` and `Phase 1 Result:` → two distinct Google
+  Docs exist in the form's Drive folder with the names from §16.4.
+- A row whose Drive folder is unreachable ends `Failed`; a staff member sees no
+  Generate control on it, an admin sees **Retry**/**Regenerate**, and the other
+  rows are unaffected.
+- **One-shot:** after staff generate a row, `POST /api/documents/:id/generate`
+  for that row answers `403` for the staff token and succeeds for an admin token;
+  `retry`/`regenerate` answer `403` for staff.
+- With `documents_link` set to exclude the viewer's role, the card is absent and
+  every `/api/documents` route answers `403`.
+
+### 16.12 What shipped (2026-11-06)
+
+Implemented as designed above. Server typecheck, client typecheck and client build
+are clean; `server npm test` → **19 files, 417 tests, all pass** (15 new: the
+`createDocumentSchema` / `updateDocumentSchema` contract and the one-shot rule).
+
+Two implementation notes worth knowing:
+
+1. **The role-list parsers moved to `server/src/settings-roles.ts`.**
+   `getSubmissionDetail` needs `documentsEnabledFor` to resolve
+   `documents_enabled`, and importing it from `routes/settings.ts` created a
+   require cycle (`auth.test.ts` and `db/attachments.test.ts` failed to collect
+   with `requireRoles is not a function`). The module has no imports, so it cannot
+   take part in a cycle; `routes/settings.ts` re-exports every function, so no
+   caller changed.
+2. **`updateDocumentInputs` uses `dialect().updateReturning`, not a raw
+   `OUTPUT INSERTED`.** `db/driver/libsql.test.ts` forbids SQL Server-only
+   constructs in the shared data layer — it caught the first draft, which is
+   exactly what that guard is for.
+
+**Not verified live:** the actual Google Doc creation for a panel row (needs the
+OAuth credentials and a Drive folder, neither of which exists in this
+environment). The Drive/PDF plumbing is unchanged from the shipped single-document
+feature; what is new is only *which* row supplies `Course Title:` and
+`Phase 1 Result:` and the file name.
+
+### 16.13 Edit drawer, Delete, and the "Add Pending" label (2026-11-06)
+
+> *"I need an edit icon next to the generate to edit the entry. A panel should
+> slide out from the right, where the fields become editable and there is a
+> delete button on the left and cancel | save buttons on the right."*
+
+**Shipped.**
+
+| # | Requirement |
+| --- | --- |
+| **R12** | Each row that has **not** been generated carries a **pencil** after its Generate control. |
+| **R13** | The pencil opens a **drawer that slides in from the right** (the same `drawer-overlay` shell the PDF preview uses), with Course Title and Status editable. |
+| **R14** | The drawer footer is **Delete on the left**, **Cancel \| Save on the right** — the destructive action far from the confirming one. |
+| **R15** | **Delete** asks for confirmation in place (the button becomes *Confirm delete*) and then removes the row. Only an ungenerated row can be deleted: the server answers **409** once a document exists, because the row is the only thing pointing at that Drive file. |
+| **R16** | The button reads **"Add Pending"**, not "+ Add Pending" — the `Plus` icon already carries the "+". |
+
+New surface: `DELETE /api/documents/:id` (staff/admin, `documents_link`), backed
+by `deleteDocumentRow` in `db/documents.ts`, which carries the same
+`status = 'Pending' AND document_id IS NULL` guard as the edit path so a row
+cannot be deleted out from under a document that exists.
+
+### 16.14 Documents Link becomes a capability matrix (2026-11-06)
+
+> *"I think we will need an 'enabled' toggle. Then for each Role, there will be
+> three options: View, Generate, Overwrite. Admins will have all 3, Staff will
+> have View, Generate. School Contact and Reviewer will have View only."*
+
+**Shipped.** The `documents_link` setting changes shape, from a role array to:
+
+```json
+{ "enabled": true,
+  "roles": { "admin": ["view","generate","overwrite"],
+             "staff": ["view","generate"],
+             "cdm_contact": ["view"],
+             "reviewer": ["view"] } }
+```
+
+| Capability | Grants |
+| --- | --- |
+| **View** | The Documents sidebar link, the Documents list, the Generate Document panel, and **View PDF**. |
+| **Generate** | Add Pending, edit, delete, and **Generate** an unused row. |
+| **Overwrite** | **Regenerate** / **Retry** a row that has already been generated — the §16.2 R11 override. |
+
+**Enforcement.** `documentsEnabled` (View) still gates every route; the write
+paths add `requireDocumentCapability("generate" | "overwrite")`. `retry` and
+`regenerate` are no longer `requireRoles("admin")` — they are the **Overwrite**
+capability, so a custom role can be granted the override without being an admin.
+`canGenerateDocument` in `db/schema.ts` now takes the raw setting and asks
+`canOverwriteDocuments` rather than testing `role === "admin"`.
+
+**Client.** `useDocumentCapabilities` returns the viewer's list; the card draws
+Add / Generate / edit / delete from `generate` and Regenerate / Retry from
+`overwrite`. The server also sends `document_capabilities` on the submission
+detail, so the card renders from one verdict instead of re-deriving it.
+
+**Three states that must not be conflated** (asserted in
+`settings-roles.test.ts`): a role **absent** from `roles` gets nothing; a role
+present with `[]` is an explicit empty grant; `enabled: false` turns the feature
+off for **everyone, including an admin**.
+
+**Migration.** The legacy array is still parsed — `["admin","staff"]` becomes
+View + Generate for exactly those roles, and `null` maps to the defaults rather
+than to "everyone can overwrite". An installation that never opens Settings keeps
+working, and no role silently gains Overwrite.
+
+**Verified live:** the panel renders the matrix; a staff session sees the table
+and Generate but no Regenerate; narrowing staff to View-only removes Add Pending,
+Generate and the pencil from the card. `server npm test` → **20 files, 434 tests**.
+
+### 16.15 Generated Documents page: Pending / Completed tabs + submission link (2026-11-07)
+
+> *"From the Generated Documents page, I need two tabs: Pending and Completed.
+> Also, a link back to the original submission."*
+
+**Shipped** in `client/src/pages/staff/StaffDocuments.tsx`.
+
+| # | Requirement |
+| --- | --- |
+| **R17** | The list has two tabs, **Pending** and **Completed**, each showing its count. |
+| **R18** | Every row links back to the submission it came from, in a new **Submission** column. |
+| **R19** | The same link appears in the detail drawer, where the Submission ID used to be plain text. |
+
+Decisions taken without asking:
+
+| Question | Choice | Why |
+| --- | --- | --- |
+| Where does a `Failed` row go? | **Pending** | A failed row has not produced a document, so it is outstanding work — and the Failed badge already says why. A third tab for a state that is usually transient would be a tab nobody opens. |
+| Which tab is the default? | **Completed** | It is the outcome staff come here to check; a Pending row is transient by definition. |
+| Where is the link? | **Its own column**, labelled with the submission's public id | The Document column already carries two actions (Open / View PDF); a third would make that cell a menu. The id is also the thing staff quote to each other. |
+| Which route does the link use? | `/admin/submissions/:id` for admins, `/staff/:id` otherwise | The same split the submission page uses for its own back link, so the link never points at a route the viewer cannot open. |
+
+The counts are computed from the same array, so they always add up to the total —
+neither tab can hide a row the other also hides.
+
+#### ★ Fixed: a document row's title read back doubled
+
+**Symptom.** A saved row's `course_title` came back from `queryDocuments()` /
+`getDocumentById()` as `["Math I","Math I"]`, so the row rendered as
+`Math IMath I` and the edit drawer opened pre-filled with it.
+
+**Root cause — `mssql` collapses duplicate output column names into an array.**
+The projection selected `d.course_title` raw *and* again as the COALESCE fallback,
+both aliased `course_title`. Measured against the live database:
+
+```sql
+SELECT d.course_title, d.course_title AS course_title FROM dbo.documents d
+  => { "course_title": ["Math I", "Math I"] }
+SELECT d.course_title, d.course_title AS course_title, d.course_title AS course_title …
+  => { "course_title": ["Math I", "Math I", "Math I"] }
+```
+
+The stored value was never wrong: the INSERT returned `"Math I"`, `LEN()` was
+`6`, and `SELECT d.course_title` alone returned a clean string. Three earlier
+hypotheses were tested and **disproved** along the way — the `COALESCE`
+translation, the `submissionValueSubquery`, and the `school_name` subquery all
+return correct values in isolation. The raw `result.recordset` logged from
+`db/driver/mssql.ts` was already an array, which is what moved the search from
+the data to the projection.
+
+**Fix.** The raw column is aliased distinctly (`AS own_course_title` /
+`AS own_report_status`), so no two output columns share a name. Guarded by
+`db/driver/libsql.test.ts` → *"generated-documents projection"*, which fails if
+`d.course_title,` (unalised) ever reappears next to `AS course_title`.
+
+**Related, same commit.** The card's Status cell read `doc.report_status`, which
+the enriched projection does not return (it exposes `phase1_result`), so a saved
+row showed `—`. It now reads `report_status ?? phase1_result`.

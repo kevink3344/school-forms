@@ -91,6 +91,17 @@ const READ_SITES: Record<string, ReadSite> = {
       "row is still here and the FK still cascades, so this count must include archived rows or " +
       "the guard would permit a delete that destroys them.",
   },
+  "queries.ts::getLatestSubmissionForForm": {
+    requires: [],
+    readsSubmissions: false,
+    why:
+      "SHARED SQL: the document-name preview's sample row (docs/plans/document-naming.md §5.4). The " +
+      "statement is built by `dialect().selectFirstRow()` — `SELECT TOP 1 …` on SQL Server, `LIMIT 1` " +
+      "on libSQL — so the table name never appears in this function. It picks the newest submission " +
+      "purely to show the admin what their template produces, so an archived row is a perfectly good " +
+      "sample; filtering would make the preview fall back to placeholders on a form whose only " +
+      "submissions are archived, which reads as a broken preview.",
+  },
   "queries.ts::listSubmissions": {
     requires: ["notArchived", "archivedOnly"],
     readsSubmissions: true,
@@ -526,18 +537,21 @@ describe("archive visibility — the permanent delete's child set", () => {
     return out.sort();
   }
 
-  it("reads the same five children out of both dialects' DDL", () => {
+  it("reads the same children out of both dialects' DDL", () => {
     // `submission_attachments` joined this set with Staff Attachments
     // (docs/plans/staff-attachments.md): deleting a submission removes its
     // attachment ROWS, while the Drive files themselves are deliberately kept
     // (the same rule as generated documents). `submission_links` joined it with
     // the Links extension (§3.6) — a link row has nothing external to keep.
+    // `test_assignments` joined with Test Assigned (docs/plans/test-assigned.md
+    // §3.2) — plain working rows, nothing external to keep either.
     const expected = [
       "documents",
       "submission_adhoc_fields",
       "submission_attachments",
       "submission_links",
       "submission_values",
+      "test_assignments",
     ];
     expect(
       childrenOfSubmissions(DDL_SQL),

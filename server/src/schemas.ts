@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FORM_STATUS, SUBMISSION_STATUS, FIELD_TYPES, REPORT_FORMATS, FORM_VISIBILITY } from "./db/schema.js";
+import { FORM_STATUS, SUBMISSION_STATUS, FIELD_TYPES, REPORT_FORMATS, FORM_VISIBILITY, REPORT_STATUSES, TEST_ASSIGNED_VALUES } from "./db/schema.js";
 
 // -----------------------------------------------------------------------------
 // Role keys
@@ -327,6 +327,12 @@ export const updateFormSchema = z.object({
   // have already been issued.
   code: formCodeSchema.optional(),
   doc_folder_id: z.string().max(255).optional().nullable(),
+  // Configurable document file name (docs/plans/document-naming.md §5.1). A token
+  // template such as `{Student Name}-{Status}-{Date}`; `null` clears it back to
+  // the built-in name. Token VALIDITY is not enforced here — an unknown token is
+  // written literally and reported by the preview, so the admin can see the
+  // mistake rather than being blocked from saving an in-progress edit.
+  doc_name_template: z.string().max(300).optional().nullable(),
   google_form_url: z.string().max(1000).optional().nullable(),
   // Staff Attachments (docs/plans/staff-attachments.md). `attachments_roles`
   // keeps the three states distinct: `null` = unrestricted, `[]` = nobody,
@@ -501,6 +507,42 @@ export const updateSubmissionStatusSchema = z.object({
 export const updateSubmissionValuesSchema = z.object({
   answers: z.array(submissionAnswerSchema).min(1),
   staff_only: z.boolean().optional(),
+});
+
+// -----------------------------------------------------------------------------
+// Generate Document panel (docs/plans/google-doc.md §16.6)
+// -----------------------------------------------------------------------------
+// One row = one pending document. `course_title` is free text staff type (e.g.
+// "Math I", "Spanish I") — it is NOT read from a form field, so it is required
+// here; `report_status` is the Met / Not Met choice written into the template's
+// `Phase 1 Result:` label.
+export const createDocumentSchema = z.object({
+  submission_id: z.coerce.number().int().positive(),
+  course_title: z
+    .string()
+    .trim()
+    .min(1, "Course Title is required")
+    .max(200, "Course Title must be 200 characters or fewer"),
+  report_status: z.enum(REPORT_STATUSES),
+});
+
+// Editing a row that has not been generated yet. Same fields, no submission id —
+// a row never moves between submissions.
+export const updateDocumentSchema = createDocumentSchema.omit({ submission_id: true });
+
+// -----------------------------------------------------------------------------
+// Test Assigned (docs/plans/test-assigned.md §5)
+// -----------------------------------------------------------------------------
+// One row per (Course Title, Assigned) pair on a submission. `assigned` is the
+// WORD, not a boolean — it is stored and shown as the words staff picked, and
+// the table's CHECK constraint accepts exactly these two.
+export const testAssignmentSchema = z.object({
+  course_title: z
+    .string()
+    .trim()
+    .min(1, "Course Title is required")
+    .max(200, "Course Title must be 200 characters or fewer"),
+  assigned: z.enum(TEST_ASSIGNED_VALUES),
 });
 
 // Editing ONE staff-only column across many submissions (the grid's bulk column

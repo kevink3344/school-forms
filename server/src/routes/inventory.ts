@@ -60,6 +60,7 @@ export const ROUTES: RouteEntry[] = [
   { method: "get", path: "/api/forms/{id}/public", auth: "none", tags: "Forms" },
   { method: "get", path: "/api/forms/{id}", auth: "admin", tags: "Forms" },
   { method: "put", path: "/api/forms/{id}", auth: "admin", tags: "Forms" },
+  { method: "post", path: "/api/forms/{id}/document-name-preview", auth: "admin", tags: "Forms" },
   { method: "patch", path: "/api/forms/{id}/status", auth: "admin", tags: "Forms" },
   { method: "patch", path: "/api/forms/{id}/visibility", auth: "admin", tags: "Forms" },
   { method: "get", path: "/api/forms/{id}/columns", auth: "staff", tags: "Forms" },
@@ -143,9 +144,20 @@ export const ROUTES: RouteEntry[] = [
   { method: "post", path: "/api/webhook/events/{id}/replay", auth: "admin", tags: "Webhooks" },
   { method: "post", path: "/api/webhook/events/replay", auth: "admin", tags: "Webhooks" },
   { method: "get", path: "/api/documents", auth: "staff", tags: "Documents" },
+  { method: "post", path: "/api/documents", auth: "staff", tags: "Documents" },
   { method: "get", path: "/api/submissions/{publicId}/documents", auth: "staff", tags: "Documents" },
-  { method: "post", path: "/api/documents/{id}/retry", auth: "staff", tags: "Documents" },
-  { method: "post", path: "/api/documents/{id}/regenerate", auth: "staff", tags: "Documents" },
+  { method: "put", path: "/api/documents/{id}", auth: "staff", tags: "Documents" },
+  { method: "delete", path: "/api/documents/{id}", auth: "staff", tags: "Documents" },
+  { method: "post", path: "/api/documents/{id}/generate", auth: "staff", tags: "Documents" },
+  { method: "post", path: "/api/documents/{id}/remove", auth: "admin", tags: "Documents" },
+  { method: "get", path: "/api/submissions/{publicId}/test-assignments", auth: "staff", tags: "Submissions" },
+  { method: "post", path: "/api/submissions/{publicId}/test-assignments", auth: "staff", tags: "Submissions" },
+  { method: "put", path: "/api/submissions/{publicId}/test-assignments/{id}", auth: "staff", tags: "Submissions" },
+  { method: "delete", path: "/api/submissions/{publicId}/test-assignments/{id}", auth: "staff", tags: "Submissions" },
+  // The two OVERRIDE routes are admin-only: a row is generated once, and only an
+  // admin may generate it again (docs/plans/google-doc.md §16.2 R11).
+  { method: "post", path: "/api/documents/{id}/retry", auth: "admin", tags: "Documents" },
+  { method: "post", path: "/api/documents/{id}/regenerate", auth: "admin", tags: "Documents" },
   // System Messages. The two reader routes are `staff` in this vocabulary's
   // PERMISSIVE sense ("a valid bearer token with any role"), which is the same
   // label the submissions router uses for its staff-or-admin routes — there is no

@@ -333,6 +333,103 @@ p { margin: 0; }
 .badge-button.danger:hover:not(:disabled) {
   background: var(--danger-tint, #fdeef0); border-color: var(--danger, #b93040); color: var(--danger, #b93040);
 }
+/* ===== Generate Document panel (docs/plans/google-doc.md §16.8) =====
+   A real table rather than divs: the columns are labelled (Course Title / Status
+   / Generate) and a screen reader needs the header association to tell one row's
+   Generate control from another's. It collapses to stacked rows on narrow
+   screens the same way the Attachments list does. */
+.doc-generate-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+.doc-generate-table th {
+  text-align: left; font-size: 0.75rem; font-weight: 600; color: var(--text-muted);
+  padding: 0 10px 8px; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.doc-generate-table td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.doc-generate-table tr:last-child td { border-bottom: none; }
+/* The controls cell is right-aligned so the Generate / View PDF control sits at
+   the row's right-hand end, as the brief describes. */
+.doc-generate-table th:last-child, .doc-generate-table td:last-child { text-align: right; }
+.doc-generate-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+
+/* "Saved to: <folder>" — the answer to "where is it saved?"
+   (docs/plans/document-naming.md §4.2a). Sits above the Add Pending control so it
+   is read before the row is created, not after. */
+.doc-saved-to {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 0.8125rem; color: var(--text-muted); margin-bottom: 14px;
+}
+.doc-saved-to strong { color: var(--text); font-weight: 600; }
+/* The generated file's real name under its row (§4.2b). Truncates rather than
+   wrapping — a long name must not reflow the table. */
+.doc-file-name {
+  margin-top: 4px; font-size: 0.75rem; color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px;
+  margin-left: auto;
+}
+.doc-copy-btn {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg);
+  color: var(--text-muted); font-size: 0.6875rem; font-weight: 600; cursor: pointer;
+  line-height: 1.4;
+}
+.doc-copy-btn:hover { border-color: var(--accent); color: var(--accent-strong); }
+
+/* ===== Document name panel (form designer, document-naming.md §5.3) =====
+   Token chips insert at the caret, so the admin never types a brace. */
+.doc-token-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.doc-token-chip {
+  font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.6875rem;
+  padding: 3px 7px; border: 1px dashed var(--border); border-radius: var(--radius);
+  background: var(--app-bg); color: var(--text-muted); cursor: pointer; line-height: 1.4;
+}
+.doc-token-chip:hover { border-color: var(--accent); color: var(--accent-strong); border-style: solid; }
+.doc-name-preview {
+  margin-top: 6px; padding: 8px 10px; border-radius: var(--radius);
+  background: var(--app-bg); border: 1px solid var(--border); font-size: 0.75rem;
+}
+.doc-name-preview code { font-size: 0.8125rem; color: var(--text); word-break: break-all; }
+.doc-name-preview-label {
+  font-size: 0.6875rem; font-weight: 600; color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: .03em;
+}
+.doc-name-preview-sample { color: var(--text-muted); margin-top: 3px; }
+.doc-name-preview-warn {
+  display: flex; align-items: flex-start; gap: 5px; margin-top: 6px;
+  color: var(--danger, #b93040); font-weight: 600;
+}
+
+/* ===== Documents capability grid (Settings → Documents Link, §17) =====
+   One row per role, one checkbox per capability. A grid rather than a stack of
+   toggles: three independent grants per role is a matrix, and a matrix read as a
+   list is how an admin ticks the wrong column. */
+.doc-caps-table { display: flex; flex-direction: column; }
+.doc-caps-row {
+  display: grid; grid-template-columns: 1fr repeat(3, 96px); align-items: center;
+  gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border);
+}
+.doc-caps-row:last-child { border-bottom: none; }
+.doc-caps-head {
+  font-size: 0.75rem; font-weight: 600; color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: .03em; text-align: center;
+}
+.doc-caps-head > span:first-child { text-align: left; }
+.doc-caps-cell { display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.doc-caps-cell input { width: 16px; height: 16px; cursor: pointer; }
+.doc-caps-cell input:disabled { cursor: not-allowed; opacity: .5; }
+@media (max-width: 640px) {
+  .doc-caps-row { grid-template-columns: 1fr repeat(3, 64px); gap: 6px; padding: 10px 8px; }
+}
+@media (max-width: 640px) {
+  .doc-generate-table thead { display: none; }
+  .doc-generate-table, .doc-generate-table tbody, .doc-generate-table tr, .doc-generate-table td { display: block; width: 100%; }
+  .doc-generate-table tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .doc-generate-table td { border-bottom: none; padding: 4px 0; text-align: left; }
+  .doc-generate-table td[data-label]::before {
+    content: attr(data-label); display: block; font-size: 0.6875rem; font-weight: 600;
+    color: var(--text-muted); text-transform: uppercase; letter-spacing: .03em;
+  }
+  .doc-generate-table td:last-child { text-align: left; }
+  .doc-generate-actions { justify-content: flex-start; }
+}
 .icon-button {
   color: var(--text-muted); background: transparent; border: none; justify-content: center;
   align-items: center; width: 36px; height: 36px; display: inline-flex; border-radius: var(--radius);

@@ -170,6 +170,35 @@ export async function deleteDriveFile(fileId: string): Promise<boolean> {
 }
 
 /**
+ * Move a Drive file to the trash (docs/plans/document-naming.md §13).
+ *
+ * ★ Trash, not delete. Removing a generated document row is a tidy-up action an
+ * admin can take by mistake, and the file is the actual work product. Drive keeps
+ * trashed files recoverable for 30 days, so this is undoable where a hard delete
+ * is not — which is the right trade for a button beside "Regenerate".
+ *
+ * Never throws: the caller is deleting a row, and a Drive failure must not leave
+ * the row behind as well. Returns false so the caller can report it.
+ */
+export async function trashDriveFile(fileId: string): Promise<boolean> {
+  try {
+    const drive = driveClient();
+    await drive.files.update({
+      fileId,
+      requestBody: { trashed: true },
+      supportsAllDrives: env.google.isSharedDrive,
+    });
+    return true;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[documents] could not trash Drive file ${fileId}: ${err instanceof Error ? err.message : err}`
+    );
+    return false;
+  }
+}
+
+/**
  * A link that opens the file in Drive. Prefers the stored `webViewLink`; falls
  * back to a constructed URL so a row written before the link was captured still
  * opens.

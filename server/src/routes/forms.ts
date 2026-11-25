@@ -14,10 +14,14 @@ import {
   deleteForm,
   archiveForm,
   restoreForm,
+  getLatestSubmissionForForm,
+  listSubmissionValues,
+  getSchool,
 } from "../db/queries.js";
 import { requireAuth, requireRoles } from "../auth.js";
 import { createFormSchema, updateFormSchema, setVisibilitySchema } from "../schemas.js";
-import { validateDriveFolder } from "../google/docs.js";
+import { validateDriveFolder, resolveDocumentFolderPath } from "../google/docs.js";
+import { renderDocumentName, type NameContext } from "../google/document-name.js";
 import { FORM_STATUS } from "../db/schema.js";
 import { canAccessForm } from "../access/formAccess.js";
 import { getPrivateSince, listAvailableFormsFor, setFormVisibility } from "../db/formAccess.js";
@@ -274,6 +278,12 @@ formsRouter.put("/:id", requireAuth, requireRoles("admin"), async (req, res, nex
       ...(Object.prototype.hasOwnProperty.call(parsed.data, "google_form_url")
         ? { google_form_url: parsed.data.google_form_url?.trim() || null }
         : {}),
+      // Document file-name template (docs/plans/document-naming.md §5.1). Same
+      // rule again: an explicit null (or a blank box) restores the built-in name,
+      // an omitted key leaves the admin's template alone.
+      ...(Object.prototype.hasOwnProperty.call(parsed.data, "doc_name_template")
+        ? { doc_name_template: parsed.data.doc_name_template?.trim() || null }
+        : {}),
       ...(linkFieldIds !== undefined ? { link_field_ids: linkFieldIds } : {}),
       // Staff Attachments (docs/plans/staff-attachments.md). Both are forwarded
       // only when supplied, so an omitted key leaves the stored value alone.
@@ -311,6 +321,86 @@ formsRouter.post("/:id/drive-validate", requireAuth, requireRoles("admin"), asyn
     const folderId = typeof req.body?.folder_id === "string" ? req.body.folder_id : null;
     const result = await validateDriveFolder(folderId?.trim() || null);
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin: render a document-name template against this form's most recent
+// submission (docs/plans/document-naming.md §5.4).
+//
+// ★ The preview is rendered by the SAME `renderDocumentName()` the generator
+// uses, so it cannot drift from the truth. A client-side reimplementation would
+// be a second source of the naming rule, and the first thing to disagree.
+//
+// Takes the template in the body so the admin can preview an edit before saving.
+// `unknown_tokens` is what turns a silent mistake into a visible warning: a
+// mistyped token is written literally, and the admin needs to see that BEFORE it
+// reaches a hundred file names.
+formsRouter.post("/:id/document-name-preview", requireAuth, requireRoles("admin"), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid form id" });
+      return;
+    }
+    const form = await getFormWithFields(id, req.user!.organization_id);
+    if (!form) {
+      res.status(404).json({ error: "Form not found" });
+      return;
+    }
+    const raw = req.body?.template;
+    if (raw !== null && raw !== undefined && typeof raw !== "string") {
+      res.status(400).json({ error: "template must be a string or null" });
+      return;
+    }
+    const template = (typeof raw === "string" ? raw.trim() : "") || null;
+
+    // Sample data: the newest submission, or placeholders when there is none.
+    const sample = await getLatestSubmissionForForm(id);
+    const values = sample ? await listSubmissionValues(sample.id) : [];
+    const byLabel = (label: string) => {
+      const hit = values.find((v) => v.field_label.trim().toLowerCase() === label);
+      if (!hit) return "";
+      const v = hit.value;
+      return Array.isArray(v) ? v.join(", ") : v === null || v === undefined ? "" : String(v);
+    };
+    const school = sample?.school_id ? await getSchool(sample.school_id) : null;
+
+    const ctx: NameContext = {
+      studentName: sample ? byLabel("student name") : "Sample Student",
+      // The preview has no document ROW (no Status/Course Title typed yet), so it
+      // uses the form's own answers — which is exactly what a legacy row would
+      // fall back to, and the closest honest guess.
+      status: sample ? byLabel("did student meet criteria?") : "Met",
+      courseTitle: sample ? byLabel("next course in sequence") : "Math I",
+      schoolName: school?.name ?? (sample ? "" : "Sample School"),
+      submissionId: sample?.public_id ?? "SUB-00000",
+      formTitle: form.title,
+      schoolYear: sample?.school_year ?? "",
+      submittedAt: sample?.submitted_at ?? new Date(),
+    };
+
+    const { name, unknown } = renderDocumentName(template, ctx);
+    const folderPath = await resolveDocumentFolderPath(
+      form.doc_folder_id ?? null,
+      sample?.school_id ?? null
+    ).catch(() => null);
+
+    res.json({
+      file_name: name,
+      folder_path: folderPath,
+      unknown_tokens: unknown,
+      using_sample: !!sample,
+      sample: sample
+        ? {
+            submission_id: sample.public_id,
+            student_name: ctx.studentName,
+            school_name: ctx.schoolName,
+            submitted_at: sample.submitted_at,
+          }
+        : null,
+    });
   } catch (err) {
     next(err);
   }

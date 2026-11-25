@@ -24,7 +24,6 @@ import {
 import { filterColumnsForRole, withFieldId } from "../export/table.js";
 import { requireAuth, requireRoles, canAccessSchool, scopedSchoolId, requireAuthOrAttachmentToken, signAttachmentLinkToken } from "../auth.js";
 import { canAccessForm } from "../access/formAccess.js";
-import { maybeGenerateDocument } from "../google/docs.js";
 import { deleteDriveFile, downloadAttachmentFromDrive } from "../google/drive-upload.js";
 import {
   listAttachmentsBySubmission,
@@ -43,7 +42,17 @@ import {
   updateAdhocFieldSchema,
   promoteAdhocFieldSchema,
   createSubmissionLinkSchema,
+  testAssignmentSchema,
 } from "../schemas.js";
+import {
+  listTestAssignments,
+  getTestAssignment,
+  createTestAssignment,
+  updateTestAssignment,
+  deleteTestAssignment,
+} from "../db/test-assignments.js";
+import { getSetting } from "../db/queries.js";
+import { TEST_ASSIGNED_ENABLED_KEY } from "./settings.js";
 
 export const submissionsRouter = Router();
 
@@ -412,7 +421,8 @@ submissionsRouter.post("/:publicId/restore", requireAuth, requireRoles("staff", 
 // walked back — so it is the one submission action that stays administrative.
 //
 // ONE KNOWN, DELIBERATELY UNCLOSED WINDOW: a fire-and-forget document generation
-// (see `maybeGenerateDocument` in google/docs.ts) can be in flight while this
+// (see `generateDocument` in google/docs.ts, started by POST
+// /api/documents/:id/generate) can be in flight while this
 // runs. If its `documents` INSERT lands between `deleteSubmission`'s child removes
 // and its parent remove, the new child re-blocks the parent and this answers 500
 // rather than 204 — retrying succeeds and leaves nothing behind. Closing it would
@@ -473,11 +483,9 @@ submissionsRouter.put("/:publicId/values", requireAuth, requireRoles("staff", "c
       staffOnly: parsed.data.staff_only === true,
       updaterId: req.user!.id,
     });
-    // Staff-only save: if the "Generate document" checkbox was ticked, fire the
-    // Google Doc generation (idempotent, fire-and-forget — never blocks the 200).
-    if (parsed.data.staff_only === true) {
-      await maybeGenerateDocument(submission.id, req.user!.id, parsed.data.answers);
-    }
+    // ★ No document generation here any more. Generation is an explicit, one-shot
+    // action on a row in the Generate Document panel (docs/plans/google-doc.md
+    // §16); a staff-only save no longer creates a document as a side effect.
     const updated = await getSubmissionDetail(req.params.publicId, req.user!.organization_id, req.user!.role);
     res.json(updated);
   } catch (err) {
@@ -504,8 +512,9 @@ submissionsRouter.put("/:publicId/values", requireAuth, requireRoles("staff", "c
 //     failing the batch — one archived or moved row must not undo the other 39.
 //
 // The write itself goes through the SAME `updateSubmissionValues` as the single
-// path, so the staff audit stamp (`staff_fields_updated_by/_at`) and the
-// "Generate document" hook behave identically in both modes.
+// path, so the staff audit stamp (`staff_fields_updated_by/_at`) behaves
+// identically in both modes. Neither mode generates documents: that is an
+// explicit one-shot action on a Generate Document panel row (§16).
 // -----------------------------------------------------------------------------
 submissionsRouter.put("/values/batch", requireAuth, requireRoles("staff", "cdm_contact", "admin"), async (req, res, next) => {
   try {
@@ -573,7 +582,6 @@ submissionsRouter.put("/values/batch", requireAuth, requireRoles("staff", "cdm_c
           staffOnly: true,
           updaterId: req.user!.id,
         });
-        await maybeGenerateDocument(submission.id, req.user!.id, update.answers);
         saved += 1;
       } catch (err) {
         // A per-row failure is data about the batch, not a reason to abandon it.
@@ -1054,6 +1062,158 @@ submissionsRouter.delete("/:publicId/adhoc/:fieldId", requireAuth, requireRoles(
     await deleteAdhocField(fieldId);
     const fields = await listAdhocFields(submission.id);
     res.json(fields);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// STAFF: Test Assigned (docs/plans/test-assigned.md §5)
+//
+// One row per (Course Title, Assigned) pair on a submission. Four routes, all
+// gated by the same two things:
+//   • the staff-only rule (`submissionAccessError` — school + private form), and
+//   • the `test_assigned_enabled` Settings switch, enforced HERE and not only by
+//     hiding the card: a hidden card is a courtesy, the API is the control.
+//
+// Rows are scoped to their submission in the SQL itself, so a row id from another
+// submission simply does not match rather than being fetched and then compared.
+// -----------------------------------------------------------------------------
+
+/** The Settings gate. Answers 403 when the feature is off. */
+async function testAssignedDisabled(): Promise<boolean> {
+  const raw = await getSetting(TEST_ASSIGNED_ENABLED_KEY);
+  return raw?.trim().toLowerCase() !== "true";
+}
+
+submissionsRouter.get("/:publicId/test-assignments", requireAuth, requireRoles("staff", "cdm_contact", "admin"), async (req, res, next) => {
+  try {
+    if (await testAssignedDisabled()) {
+      res.status(403).json({ error: "Test Assigned is disabled" });
+      return;
+    }
+    const submission = await getSubmissionDetail(req.params.publicId, req.user!.organization_id, req.user!.role);
+    if (!submission) {
+      res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+    const denied = await submissionAccessError(req, submission);
+    if (denied) {
+      res.status(denied.status).json({ error: denied.error });
+      return;
+    }
+    res.json(await listTestAssignments(submission.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+submissionsRouter.post("/:publicId/test-assignments", requireAuth, requireRoles("staff", "cdm_contact", "admin"), async (req, res, next) => {
+  try {
+    if (await testAssignedDisabled()) {
+      res.status(403).json({ error: "Test Assigned is disabled" });
+      return;
+    }
+    const parsed = testAssignmentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      // The card shows the first message verbatim, so the client and the server
+      // say the same sentence about the same field.
+      const first = parsed.error.issues[0];
+      res.status(400).json({ error: first?.message ?? "Invalid test assignment." });
+      return;
+    }
+    const submission = await getSubmissionDetail(req.params.publicId, req.user!.organization_id, req.user!.role);
+    if (!submission) {
+      res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+    const denied = await submissionAccessError(req, submission);
+    if (denied) {
+      res.status(denied.status).json({ error: denied.error });
+      return;
+    }
+    const created = await createTestAssignment({
+      submissionId: submission.id,
+      courseTitle: parsed.data.course_title,
+      assigned: parsed.data.assigned,
+      createdBy: req.user!.id,
+    });
+    res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
+});
+
+submissionsRouter.put("/:publicId/test-assignments/:id", requireAuth, requireRoles("staff", "cdm_contact", "admin"), async (req, res, next) => {
+  try {
+    if (await testAssignedDisabled()) {
+      res.status(403).json({ error: "Test Assigned is disabled" });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid test assignment id" });
+      return;
+    }
+    const parsed = testAssignmentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      res.status(400).json({ error: first?.message ?? "Invalid test assignment." });
+      return;
+    }
+    const submission = await getSubmissionDetail(req.params.publicId, req.user!.organization_id, req.user!.role);
+    if (!submission) {
+      res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+    const denied = await submissionAccessError(req, submission);
+    if (denied) {
+      res.status(denied.status).json({ error: denied.error });
+      return;
+    }
+    const updated = await updateTestAssignment({
+      submissionId: submission.id,
+      id,
+      courseTitle: parsed.data.course_title,
+      assigned: parsed.data.assigned,
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Test assignment not found" });
+      return;
+    }
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
+submissionsRouter.delete("/:publicId/test-assignments/:id", requireAuth, requireRoles("staff", "cdm_contact", "admin"), async (req, res, next) => {
+  try {
+    if (await testAssignedDisabled()) {
+      res.status(403).json({ error: "Test Assigned is disabled" });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid test assignment id" });
+      return;
+    }
+    const submission = await getSubmissionDetail(req.params.publicId, req.user!.organization_id, req.user!.role);
+    if (!submission) {
+      res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+    const denied = await submissionAccessError(req, submission);
+    if (denied) {
+      res.status(denied.status).json({ error: denied.error });
+      return;
+    }
+    const removed = await deleteTestAssignment(submission.id, id);
+    if (!removed) {
+      res.status(404).json({ error: "Test assignment not found" });
+      return;
+    }
+    res.status(204).end();
   } catch (err) {
     next(err);
   }

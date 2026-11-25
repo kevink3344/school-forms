@@ -94,6 +94,16 @@ export interface Dialect {
    */
   selectPage(o: { select: string; from: string; where: string; orderBy: string }): string;
 
+  /**
+   * The single newest row matching `where`, ordered by `orderBy`.
+   *
+   * Exists for the same reason as `selectPage`: SQL Server writes the row limit
+   * into the select list (`SELECT TOP 1 …`) while libSQL appends it after the
+   * ordering (`… LIMIT 1`), and `TOP` is a construct `driver/libsql.test.ts`
+   * bans from shared files. Callers pass the column list WITHOUT `SELECT`.
+   */
+  selectFirstRow(o: { select: string; from: string; where: string; orderBy: string }): string;
+
   /** Upsert a single `app_settings` row keyed on `key`. */
   upsertSetting(): string;
 
@@ -134,6 +144,23 @@ export interface Dialect {
   submissionValueSubquery(label?: string): string;
 
   /**
+   * `COALESCE(a, b)` written so the value survives the round trip.
+   *
+   * ★ This exists because a plain `COALESCE(d.course_title, <subquery>)` was
+   * being mangled on its way back: a row whose `course_title` was `"Math I"`
+   * came back as `["Math I","Math I"]` on EVERY read, while the same row read
+   * correctly straight from the INSERT. The generated documents list and the
+   * Generate Document panel both project through it, so one saved row rendered
+   * as "Math IMath I" and an edit form would have opened pre-filled with
+   * garbage. Building the expression per dialect keeps the two engines from
+   * disagreeing about a value neither of them stores.
+   *
+   * Both arguments are SQL fragments the caller already owns — a column
+   * reference and a subquery — never user input.
+   */
+  coalesceColumn(column: string, fallback: string): string;
+
+  /**
    * Parenthesised scalar subquery yielding the TEXT of a submission's grid link
    * — the configured answers joined with a single space, or the legacy
    * first-non-staff-answer when the form has no `link_field_ids`.
@@ -155,22 +182,22 @@ export interface Dialect {
 
   /**
    * Parenthesised scalar subquery yielding 1 when a submission has at least one
-   * attachment OR one link, and 0 when it has neither
-   * (docs/plans/staff-attachments.md §3.7).
+   * GENERATED DOCUMENT, and 0 when it has none
+   * (docs/plans/document-naming.md §15).
+   *
+   * ★ Changed 2026-11-17: this used to answer "has an attachment or a link".
+   * The grid marker now means "a document has been generated", so the question
+   * moved from `submission_attachments` / `submission_links` to `documents`, and
+   * it counts only rows that have actually PRODUCED a file
+   * (`document_id IS NOT NULL`) — a `Pending` row is a request, not a document.
    *
    * Correlated on the outer alias `s` (a `submissions` row). The caller appends
    * its own `AS <alias>` and normalises the numeric result.
    *
    * ★ EXISTS rather than COUNT: this runs once per row of the grid, and EXISTS
-   * stops at the first matching row while a COUNT reads every one of them. It is
-   * also two independent EXISTS rather than a UNION, so a submission with ten
-   * attachments and no links costs the same as one with a single attachment.
-   *
-   * The two tables are named literally rather than derived from
-   * `SUBMISSION_CHILD_TABLES`: that list is the DELETE census (every child of a
-   * submission), and this is a question about two specific features.
+   * stops at the first matching row while a COUNT reads every one of them.
    */
-  submissionHasAttachmentsSubquery(): string;
+  submissionHasDocumentSubquery(): string;
 
   /**
    * Parenthesised scalar subquery yielding the SCHOOL a submission declares —

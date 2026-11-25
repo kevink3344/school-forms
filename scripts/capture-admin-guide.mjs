@@ -201,6 +201,21 @@ const figures = [
     },
   },
   {
+    id: "A19",
+    async run(page) {
+      // The document-name panel (docs/plans/document-naming.md §5.3). Scrolled to
+      // the token chips so the figure shows the chips, the template and the live
+      // preview together — the three things the section is about.
+      await go(page, "/admin/forms/2");
+      await page.evaluate(() => {
+        const chips = document.querySelector(".doc-token-chips");
+        if (chips) window.scrollTo(0, chips.getBoundingClientRect().top + window.scrollY - 160);
+      });
+      await sleep(1600);
+      await shot(page, "A19", "document-name", { clip: clip(560) });
+    },
+  },
+  {
     id: "A9",
     async run(page) {
       await go(page, "/admin/forms/2");

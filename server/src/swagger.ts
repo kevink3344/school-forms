@@ -407,6 +407,8 @@ export function buildSwaggerSpec(req?: Request) {
           properties: {
             id: { type: "integer" },
             submission_id: { type: "integer" },
+            course_title: { type: "string", nullable: true, description: "What staff typed in the Generate Document panel; null on rows from the retired checkbox." },
+            report_status: { type: "string", nullable: true, description: "The row's own Status (Met / Not Met); null on rows from the retired checkbox." },
             document_id: { type: "string", nullable: true },
             status: { type: "string", enum: ["Pending", "Completed", "Failed"] },
             created_by: { type: "integer", nullable: true },
@@ -417,8 +419,22 @@ export function buildSwaggerSpec(req?: Request) {
             school_id: { type: "integer", nullable: true },
             school_name: { type: "string", nullable: true },
             student_name: { type: "string", nullable: true },
-            course_title: { type: "string", nullable: true },
-            phase1_result: { type: "string", nullable: true },
+            phase1_result: { type: "string", nullable: true, description: "The row's own Status, falling back to the submission's 'Did Student meet criteria?' answer." },
+          },
+        },
+        TestAssignment: {
+          type: "object",
+          description:
+            "One (Course Title, Assigned) pair on a submission (docs/plans/test-assigned.md). A " +
+            "repeating group, so a child table rather than a form field.",
+          properties: {
+            id: { type: "integer" },
+            submission_id: { type: "integer" },
+            course_title: { type: "string", example: "Math I" },
+            assigned: { type: "string", enum: ["Yes", "No"] },
+            created_by: { type: "integer", nullable: true },
+            created_at: { type: "string", format: "date-time" },
+            updated_at: { type: "string", format: "date-time" },
           },
         },
         SubmissionAttachment: {
@@ -1718,6 +1734,69 @@ export function buildSwaggerSpec(req?: Request) {
           },
         },
       },
+      "/api/forms/{id}/document-name-preview": {
+        post: {
+          tags: ["Forms"],
+          summary: "Preview a document name template — admin",
+          description:
+            "Renders a file-name template against this form's most recent submission " +
+            "(docs/plans/document-naming.md §5.4), using the SAME renderer the generator uses, so the " +
+            "preview cannot drift from the truth.\n\n" +
+            "`unknown_tokens` lists any `{Token}` that is not recognised — those are written literally " +
+            "into the file name, so the admin needs to see them before saving. `using_sample` is false " +
+            "when the form has no submissions yet, in which case placeholder values are used.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    template: {
+                      type: "string",
+                      nullable: true,
+                      maxLength: 300,
+                      example: "{Student Name}-{Status}-{Date}",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      file_name: { type: "string", example: "Amy Anderson-Met-2026-11-08" },
+                      folder_path: { type: "string", nullable: true },
+                      unknown_tokens: { type: "array", items: { type: "string" } },
+                      using_sample: { type: "boolean" },
+                      sample: {
+                        type: "object",
+                        nullable: true,
+                        properties: {
+                          submission_id: { type: "string" },
+                          student_name: { type: "string" },
+                          school_name: { type: "string" },
+                          submitted_at: { type: "string", format: "date-time", nullable: true },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "Invalid form id, or template is not a string" },
+            "404": { description: "Form not found" },
+          },
+        },
+      },
       "/api/forms/{id}/status": {
         patch: {
           tags: ["Forms"],
@@ -2966,7 +3045,7 @@ export function buildSwaggerSpec(req?: Request) {
         get: {
           tags: ["Documents"],
           summary: "List generated documents (staff/admin)",
-          description: "Staff sees documents for their school; admin sees documents for their organization. Returns the enriched ListDocumentRow[].",
+          description: "Staff sees documents for their school; admin sees documents for their organization. Returns the enriched ListDocumentRow[]. `course_title` and `phase1_result` come from the row's own inputs (the Generate Document panel), falling back to the submission's answers for rows created by the retired checkbox.",
           security: [{ [bearerScheme]: [] }],
           responses: {
             "200": {
@@ -2975,6 +3054,106 @@ export function buildSwaggerSpec(req?: Request) {
                 "application/json": { schema: { type: "array", items: { $ref: "#/components/schemas/ListDocumentRow" } } },
               },
             },
+          },
+        },
+        post: {
+          tags: ["Documents"],
+          summary: "Add a row to the Generate Document panel (staff/admin)",
+          description:
+            "Creates one Pending document row carrying the Course Title staff typed and the Status they picked (docs/plans/google-doc.md §16.6). Nothing is generated yet — generation is a separate, explicit, ONE-SHOT action on that row (`POST /api/documents/{id}/generate`).",
+          security: [{ [bearerScheme]: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["submission_id", "course_title", "report_status"],
+                  properties: {
+                    submission_id: { type: "integer" },
+                    course_title: { type: "string", maxLength: 200, example: "Math I" },
+                    report_status: { type: "string", enum: ["Met", "Not Met"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "Created — the Pending row",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/ListDocumentRow" } } },
+            },
+            "400": { description: "Validation failed" },
+            "403": { description: "Documents is disabled for your role" },
+            "404": { description: "Submission not found (or outside your scope)" },
+          },
+        },
+      },
+      "/api/documents/{id}": {
+        put: {
+          tags: ["Documents"],
+          summary: "Edit a document row that has not been generated (staff/admin)",
+          description:
+            "Updates the row's Course Title and Status. Only allowed while the row is Pending and has no Drive file; once it has been generated the inputs are frozen and this answers 409 — an admin regenerates instead (§16.2 R11).",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["course_title", "report_status"],
+                  properties: {
+                    course_title: { type: "string", maxLength: 200 },
+                    report_status: { type: "string", enum: ["Met", "Not Met"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "OK — the updated row",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/ListDocumentRow" } } },
+            },
+            "400": { description: "Validation failed / invalid id" },
+            "404": { description: "Document not found" },
+            "409": { description: "The document has already been generated" },
+          },
+        },
+        delete: {
+          tags: ["Documents"],
+          summary: "Delete a document row that has not been generated (staff/admin)",
+          description:
+            "Removes a row staff added by mistake. Only allowed while the row is Pending and has no Drive file; once it has been generated the row is the record of a document that exists, so this answers 409 rather than orphaning the file.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          responses: {
+            "204": { description: "Deleted" },
+            "400": { description: "Invalid document id" },
+            "404": { description: "Document not found" },
+            "409": { description: "The document has already been generated" },
+          },
+        },
+      },
+      "/api/documents/{id}/generate": {
+        post: {
+          tags: ["Documents"],
+          summary: "Generate ONE row's document (staff/admin)",
+          description:
+            "Generates the Google Doc for this row only, from the Course Title and Status it carries. Fire-and-forget — responds immediately with the row as Pending.\n\n" +
+            "★ ONE-SHOT: a staff member may generate a row once. After that the row is used up and only an admin may generate it again (via `retry` / `regenerate`), so this answers 403 for a non-admin on a used-up row.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          responses: {
+            "200": {
+              description: "OK — the row (Pending while the job runs)",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/ListDocumentRow" } } },
+            },
+            "400": { description: "Invalid document id" },
+            "403": { description: "Already generated (admin override required), or Documents disabled for your role" },
+            "404": { description: "Document not found" },
           },
         },
       },
@@ -3073,6 +3252,121 @@ export function buildSwaggerSpec(req?: Request) {
           },
         },
       },
+      "/api/submissions/{publicId}/test-assignments": {
+        get: {
+          tags: ["Submissions"],
+          summary: "List a submission's test assignments (staff/admin)",
+          description:
+            "One row per (Course Title, Assigned) pair (docs/plans/test-assigned.md). Answers **403** " +
+            "when the `test_assigned_enabled` Settings switch is off — the switch is enforced here, " +
+            "not only by hiding the card.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": {
+                  schema: { type: "array", items: { $ref: "#/components/schemas/TestAssignment" } },
+                },
+              },
+            },
+            "403": { description: "Test Assigned is disabled, or no access to this submission" },
+            "404": { description: "Submission not found" },
+          },
+        },
+        post: {
+          tags: ["Submissions"],
+          summary: "Add a test assignment (staff/admin)",
+          description:
+            "Adds one (Course Title, Assigned) pair. `assigned` is the word `Yes` or `No`, not a " +
+            "boolean, so it reads correctly in every export.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["course_title", "assigned"],
+                  properties: {
+                    course_title: { type: "string", maxLength: 200, example: "Math I" },
+                    assigned: { type: "string", enum: ["Yes", "No"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "Created",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/TestAssignment" } },
+              },
+            },
+            "400": { description: "Validation failed" },
+            "403": { description: "Test Assigned is disabled, or no access to this submission" },
+            "404": { description: "Submission not found" },
+          },
+        },
+      },
+      "/api/submissions/{publicId}/test-assignments/{id}": {
+        put: {
+          tags: ["Submissions"],
+          summary: "Edit a test assignment (staff/admin)",
+          description:
+            "Edits a row in place. Unlike a generated document, a test assignment has nothing " +
+            "external pointing at it, so a correction is allowed at any time.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [
+            { name: "publicId", in: "path", required: true, schema: { type: "string" } },
+            { name: "id", in: "path", required: true, schema: { type: "integer" } },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["course_title", "assigned"],
+                  properties: {
+                    course_title: { type: "string", maxLength: 200 },
+                    assigned: { type: "string", enum: ["Yes", "No"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/TestAssignment" } },
+              },
+            },
+            "400": { description: "Validation failed / invalid id" },
+            "403": { description: "Test Assigned is disabled, or no access to this submission" },
+            "404": { description: "Submission or row not found" },
+          },
+        },
+        delete: {
+          tags: ["Submissions"],
+          summary: "Remove a test assignment (staff/admin)",
+          description: "Deletes one row. Nothing external is deleted — the row is the whole record.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [
+            { name: "publicId", in: "path", required: true, schema: { type: "string" } },
+            { name: "id", in: "path", required: true, schema: { type: "integer" } },
+          ],
+          responses: {
+            "204": { description: "Deleted" },
+            "400": { description: "Invalid id" },
+            "403": { description: "Test Assigned is disabled, or no access to this submission" },
+            "404": { description: "Submission or row not found" },
+          },
+        },
+      },
       "/api/submissions/{publicId}/links": {
         post: {
           tags: ["Submissions"],
@@ -3158,11 +3452,32 @@ export function buildSwaggerSpec(req?: Request) {
           },
         },
       },
+      "/api/documents/{id}/remove": {
+        post: {
+          tags: ["Documents"],
+          summary: "Remove a generated document and trash its Google Doc (ADMIN ONLY)",
+          description:
+            "Takes a GENERATED row off the list and moves its Google Doc to the Drive trash " +
+            "(docs/plans/document-naming.md §13). Requires the **Overwrite** capability.\n\n" +
+            "★ The file is TRASHED, not deleted — recoverable in Drive for 30 days. The row is " +
+            "deleted only after the trash succeeds, so a Drive failure leaves the row (and its " +
+            "pointer to the file) intact rather than orphaning the file.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          responses: {
+            "204": { description: "Removed — the row is gone and the file is in the Drive trash" },
+            "400": { description: "Invalid document id" },
+            "403": { description: "Forbidden — the caller's role lacks Overwrite" },
+            "404": { description: "Document not found" },
+            "502": { description: "The Drive file could not be trashed; the row was kept" },
+          },
+        },
+      },
       "/api/documents/{id}/retry": {
         post: {
           tags: ["Documents"],
-          summary: "Retry a failed document generation (staff/admin)",
-          description: "Resets a Failed (or stale Pending) document to Pending and re-runs the Google generator in the background. Fire-and-forget — responds immediately with the current row.",
+          summary: "Retry a failed document generation (ADMIN ONLY)",
+          description: "Resets a Failed (or stale Pending) document to Pending and re-runs the Google generator in the background. Fire-and-forget — responds immediately with the current row.\n\n★ ADMIN ONLY: this is the override for a row that staff have already used up (docs/plans/google-doc.md §16.2 R11). A staff member who could press Retry would have a second generation path that bypasses the one-shot rule.",
           security: [{ [bearerScheme]: [] }],
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
           responses: {
@@ -3171,7 +3486,7 @@ export function buildSwaggerSpec(req?: Request) {
               content: { "application/json": { schema: { $ref: "#/components/schemas/ListDocumentRow" } } },
             },
             "400": { description: "Document already completed / invalid id" },
-            "403": { description: "Forbidden (staff from another school)" },
+            "403": { description: "Forbidden (not an admin, staff from another school, or Documents disabled)" },
             "404": { description: "Document not found" },
           },
         },
@@ -3179,17 +3494,17 @@ export function buildSwaggerSpec(req?: Request) {
       "/api/documents/{id}/regenerate": {
         post: {
           tags: ["Documents"],
-          summary: "Regenerate a document from the submission's current values (staff/admin)",
-          description: "Force a brand-new Google Doc from the submission's CURRENT answer values, even if a Completed one already exists. Creates a fresh Pending row synchronously and returns it; the Google generation runs in the background. Use this when a submission's answers were corrected and the document must reflect them.",
+          summary: "Regenerate a document from its own inputs (ADMIN ONLY)",
+          description: "Force a brand-new Google Doc from the row's CURRENT Course Title and Status, even if it is already Completed: the template is copied again and the row is repointed at the new file. Responds immediately with the row as Pending; the Google generation runs in the background.\n\n★ ADMIN ONLY: this is the explicit override for a row staff have already generated (§16.2 R11).",
           security: [{ [bearerScheme]: [] }],
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
           responses: {
             "200": {
-              description: "OK — the newly-created Pending document row",
+              description: "OK — the row, reset to Pending",
               content: { "application/json": { schema: { $ref: "#/components/schemas/ListDocumentRow" } } },
             },
             "400": { description: "Invalid document id" },
-            "403": { description: "Forbidden (staff from another school)" },
+            "403": { description: "Forbidden (not an admin, staff from another school, or Documents disabled)" },
             "404": { description: "Document not found" },
           },
         },

@@ -11,6 +11,8 @@ import { PdfViewerDrawer } from "../../components/PdfViewer";
 // there is exactly one type -> control mapping in the app.
 import { FieldValue, valuesToDraft } from "../../components/FieldValue";
 import { AttachmentsCard } from "../../components/AttachmentsCard";
+import { GenerateDocumentsCard } from "../../components/GenerateDocumentsCard";
+import { TestAssignedCard } from "../../components/TestAssignedCard";
 
 const STATUSES: SubmissionStatus[] = ["submitted", "in_review", "flagged", "completed"];
 
@@ -312,24 +314,18 @@ export default function StaffSubmissionDetail() {
     setStaffDraft((prev) => ({ ...prev, [fieldId]: value }));
   };
 
-  // Re-run generation for a Failed document. Fire-and-forget on the server, so
-  // we optimistically set the row to Pending and re-fetch to see the outcome.
-  const handleRetryDocument = async (id: number) => {
+  // Re-read the submission after a Generate Document row changes, so the new row
+  // appears and the poll below picks up a freshly-started generation. Deliberately
+  // does NOT touch `staffDraft`: a refresh must never discard unsaved staff-field
+  // edits the user is in the middle of typing.
+  const refreshDocuments = () => {
     if (!publicId) return;
-    setError("");
-    try {
-      const refreshed = await api.retryDocument(id);
-      setDetail((prev) =>
-        prev
-          ? {
-              ...prev,
-              documents: prev.documents.map((d) => (d.id === id ? refreshed : d)),
-            }
-          : prev
+    api
+      .getSubmission(publicId)
+      .then((d) => setDetail(d))
+      .catch((err) =>
+        setError(err instanceof ApiError ? err.message : "Could not refresh documents")
       );
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not retry document generation");
-    }
   };
 
   if (loading) {
@@ -715,62 +711,42 @@ export default function StaffSubmissionDetail() {
                 {new Date(detail.staff_fields_updated_at).toLocaleString()}
               </div>
             )}
-
-            {showDocuments && detail.documents && detail.documents.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                {detail.documents.map((doc) => (
-                  <div className="muted-note" key={doc.id} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span>
-                      {doc.status === "Pending" ? (
-                        <>
-                          <span className="spinner spinner-sm" aria-hidden="true" />{" "}
-                          document generation in progress
-                        </>
-                      ) : (
-                        <>
-                          Document{" "}
-                          {doc.document_id ? (
-                            <a
-                              href={`https://docs.google.com/document/d/${doc.document_id}/edit`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="link-name"
-                            >
-                              generated
-                            </a>
-                          ) : (
-                            <span>[failed]</span>
-                          )}{" "}
-                          on {new Date(doc.created_at).toLocaleString()}
-                        </>
-                      )}
-                    </span>
-                    <span className={`badge ${docStatusBadge(doc.status).cls}`}>
-                      {docStatusBadge(doc.status).label}
-                    </span>
-                    {doc.document_id && doc.status === "Completed" && (
-                      <button
-                        className="badge-button"
-                        onClick={() => {
-                          setPreviewDoc(doc);
-                          setPreviewRefreshKey(0);
-                        }}
-                      >
-                        View PDF
-                      </button>
-                    )}
-                    {doc.status === "Failed" && (
-                      <button className="badge-button" onClick={() => handleRetryDocument(doc.id)}>
-                        Retry
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         </div>
       </div>
+
+      {/* Generate Document (docs/plans/google-doc.md §16.8) — sits below the
+          Staff-only fields card and above Attachments, and only when the server
+          says the Documents feature is enabled for this viewer. */}
+      {showDocuments && detail.documents_enabled && (
+        <div style={{ marginTop: 18 }}>
+          <GenerateDocumentsCard
+            submissionId={detail.id}
+            documents={detail.documents}
+            capabilities={detail.document_capabilities ?? []}
+            folderPath={detail.document_folder_path ?? null}
+            onChanged={refreshDocuments}
+            onViewPdf={(doc) => {
+              setPreviewDoc(doc);
+              setPreviewRefreshKey(0);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Test Assigned (docs/plans/test-assigned.md §4) — BELOW the Generate
+          Document card and above Attachments (decision D6), and only when the
+          feature is switched on in Settings. The server resolves the flag, so
+          this page never re-reads the setting. */}
+      {detail.test_assignments_enabled && (
+        <div style={{ marginTop: 18 }}>
+          <TestAssignedCard
+            publicId={detail.public_id}
+            rows={detail.test_assignments ?? []}
+            onChanged={refreshDocuments}
+          />
+        </div>
+      )}
 
       {/* Staff Attachments and Links (docs/plans/staff-attachments.md, §3.6).
           Sits directly below the Staff-only fields card, as the brief asks.
@@ -944,22 +920,8 @@ export default function StaffSubmissionDetail() {
   );
 }
 
-const STATUS_LABEL: Record<SubmissionStatus, string> = {
-  submitted: "Submitted",
+const STATUS_LABEL: Record<SubmissionStatus, string> = {  submitted: "Submitted",
   in_review: "In Review",
   flagged: "Flagged",
   completed: "Completed",
 };
-
-function docStatusBadge(status: string): { cls: string; label: string } {
-  switch (status) {
-    case "Completed":
-      return { cls: "badge-green", label: "Completed" };
-    case "Failed":
-      return { cls: "badge-red", label: "Failed" };
-    case "Pending":
-      return { cls: "badge-amber", label: "Pending" };
-    default:
-      return { cls: "badge-slate", label: status };
-  }
-}

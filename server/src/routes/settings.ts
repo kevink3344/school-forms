@@ -4,6 +4,7 @@ import { requireAuth, requireRoles } from "../auth.js";
 import { getRolesCache } from "../db/roles-cache.js";
 import { env } from "../config/env.js";
 import { notifySlack, SLACK_ENABLED_KEY, SLACK_ENABLED_VALUES, slackNotificationsEnabled } from "../notify/slack.js";
+import { DOCUMENT_CAPABILITIES, defaultDocumentsAccess } from "../settings-roles.js";
 
 export const settingsRouter = Router();
 
@@ -25,6 +26,17 @@ export const ATTACHMENTS_ROLES_KEY = "attachments_roles";
 // version — still carrying the retired `documents` and `schools` keys — keep
 // parsing cleanly instead of needing a migration.
 export const MENU_ITEMS_KEY = "menu_items";
+
+// Test Assigned (docs/plans/test-assigned.md §4.1) — the feature switch for the
+// Test Assigned card on a submission. "true" / "false", the same contract as
+// `slack_notifications_enabled`, and OFF when unset: the feature is opt-in, so
+// shipping it changes nothing until an admin turns it on.
+//
+// The KEY itself lives in settings-roles.ts (re-exported here) so db/queries.ts
+// can read it without importing this router.
+export { TEST_ASSIGNED_ENABLED_KEY } from "../settings-roles.js";
+import { TEST_ASSIGNED_ENABLED_KEY } from "../settings-roles.js";
+export const BOOLEAN_SETTING_VALUES = new Set(["true", "false"]);
 
 // The menu items that can be toggled from Settings. Kept in sync with the
 // client's MENU_ITEMS in lib/settings.ts.
@@ -48,6 +60,7 @@ export const ALLOWED_SETTING_KEYS = new Set([
   ATTACHMENTS_ROLES_KEY,
   MENU_ITEMS_KEY,
   SLACK_ENABLED_KEY,
+  TEST_ASSIGNED_ENABLED_KEY,
 ]);
 
 // Valid login modes. Used both for the env override and to validate a PUT.
@@ -67,11 +80,11 @@ function defaultValue(key: string): string {
     return "We are performing scheduled maintenance. Please try again shortly.";
   }
   if (key === DOCUMENTS_LINK_KEY) {
-    // NULL means UNRESTRICTED (see parseDocumentRoles), which is the historical
-    // "visible to every role" default. Materialising [...ROLES] here instead
-    // would freeze the default at the roles that exist today, so an admin-created
-    // role would not see the Documents link in an untouched installation.
-    return JSON.stringify(null);
+    // The capability object: the feature ON, with the built-in roles granted what
+    // the brief specifies (docs/plans/google-doc.md §17). Stored explicitly
+    // rather than as a sentinel, because the grants are now per-role data an
+    // admin edits, not a single "who can see it" list.
+    return JSON.stringify(defaultDocumentsAccess());
   }
   if (key === MENU_ITEMS_KEY) {
     // Every menu item visible to everyone by default (null = unrestricted).
@@ -88,6 +101,11 @@ function defaultValue(key: string): string {
     // ON by default, so an installation created before this switch existed keeps
     // sending exactly as it did. See slackNotificationsEnabled() in notify/slack.ts.
     return "true";
+  }
+  if (key === TEST_ASSIGNED_ENABLED_KEY) {
+    // OFF by default (docs/plans/test-assigned.md §4.1): the feature is opt-in,
+    // so shipping it changes nothing until an admin turns it on.
+    return "false";
   }
   return "select"; // login_mode
 }
@@ -146,46 +164,25 @@ export function menuItemVisibleFor(
   return allowed === null || allowed.includes(role);
 }
 
-// Parse a stored documents_link value (a JSON role array) into `string[] | null`.
-//
-// ★ `null` means UNRESTRICTED — every role, including ones that do not exist
-// yet. A null, undefined or blank value returns the sentinel rather than
-// `[...ROLES]`; the latter froze the default at the roles present when the value
-// was written. An explicitly empty array means "hidden for everyone" and is kept
-// distinct. Unknown role keys are preserved so a stored row is never silently
-// rewritten.
-export function parseDocumentRoles(raw: string | null | undefined): string[] | null {
-  if (raw === null || raw === undefined || raw.trim() === "") return null;
-  try {
-    const parsed = JSON.parse(raw);
-    // An explicit `null` in the stored JSON is the same sentinel.
-    if (parsed === null) return null;
-    if (Array.isArray(parsed)) {
-      return parsed.filter((r): r is string => typeof r === "string" && r !== "");
-    }
-  } catch {
-    // fall through to the default
-  }
-  return null;
-}
-
-// Decide whether a given role currently sees the Documents link.
-export function documentsEnabledFor(raw: string | null | undefined, role: string): boolean {
-  const allowed = parseDocumentRoles(raw);
-  return allowed === null || allowed.includes(role);
-}
-
-// Staff Attachments — the GLOBAL default for which roles may use the card.
-// The same three-state contract as `documents_link`, so it reuses the parser
-// rather than growing a second, subtly different one.
-export function parseAttachmentRoles(raw: string | null | undefined): string[] | null {
-  return parseDocumentRoles(raw);
-}
-
-export function attachmentsEnabledFor(raw: string | null | undefined, role: string): boolean {
-  const allowed = parseAttachmentRoles(raw);
-  return allowed === null || allowed.includes(role);
-}
+// The role-list parsers and the Documents capability model live in
+// settings-roles.ts (no imports, so the data layer can use them without importing
+// this router) and are re-exported here so every existing caller keeps working.
+export {
+  parseDocumentRoles,
+  documentsEnabledFor,
+  canViewDocuments,
+  canGenerateDocuments,
+  canOverwriteDocuments,
+  documentCapabilitiesFor,
+  parseDocumentsAccess,
+  parseAttachmentRoles,
+  attachmentsEnabledFor,
+  DOCUMENT_CAPABILITIES,
+  DEFAULT_DOCUMENT_ROLES,
+  defaultDocumentsAccess,
+  type DocumentCapability,
+  type DocumentsAccess,
+} from "../settings-roles.js";
 
 // Validate a submitted array of role keys against the live catalog.
 //
@@ -276,14 +273,79 @@ settingsRouter.put("/:key", requireAuth, requireRoles("admin"), async (req, res,
       res.status(400).json({ error: `Invalid value for ${key}: ${value} (expected "true" or "false")` });
       return;
     }
+    if (key === TEST_ASSIGNED_ENABLED_KEY && !BOOLEAN_SETTING_VALUES.has(value.trim().toLowerCase())) {
+      res.status(400).json({ error: `Invalid value for ${key}: ${value} (expected "true" or "false")` });
+      return;
+    }
 
     let effective = value.trim();
-    if (key === DOCUMENTS_LINK_KEY || key === ATTACHMENTS_ROLES_KEY) {
+    if (key === DOCUMENTS_LINK_KEY) {
+      // The capability object (docs/plans/google-doc.md §17):
+      //   { "enabled": boolean, "roles": { "<role>": ["view","generate","overwrite"] } }
+      // Role keys are validated against the live catalog (same rule as the Menu
+      // settings); capability names are validated against DOCUMENT_CAPABILITIES.
+      // Unknown capabilities are REFUSED rather than dropped — a stored grant the
+      // reader ignores is a permission the admin believes they set.
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(effective);
+      } catch {
+        res.status(400).json({
+          error: "value must be a JSON object: { enabled, roles: { role: [view|generate|overwrite] } }",
+        });
+        return;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        res.status(400).json({
+          error: "value must be a JSON object: { enabled, roles: { role: [view|generate|overwrite] } }",
+        });
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      if (obj.enabled !== undefined && typeof obj.enabled !== "boolean") {
+        res.status(400).json({ error: '"enabled" must be true or false' });
+        return;
+      }
+      if (
+        obj.roles !== undefined &&
+        (typeof obj.roles !== "object" || obj.roles === null || Array.isArray(obj.roles))
+      ) {
+        res.status(400).json({ error: '"roles" must be an object keyed by role' });
+        return;
+      }
+      const roleMap = (obj.roles ?? {}) as Record<string, unknown>;
+      const normalizedRoles: Record<string, string[]> = {};
+      for (const [role, caps] of Object.entries(roleMap)) {
+        if (!Array.isArray(caps)) {
+          res.status(400).json({ error: `capabilities for "${role}" must be an array` });
+          return;
+        }
+        const unknown = caps.find(
+          (c) => typeof c !== "string" || !(DOCUMENT_CAPABILITIES as readonly string[]).includes(c)
+        );
+        if (unknown !== undefined) {
+          res.status(400).json({
+            error: `unknown capability "${String(unknown)}" for "${role}" (expected one of ${DOCUMENT_CAPABILITIES.join(", ")})`,
+          });
+          return;
+        }
+        const checked = await validateRoleKeys([role]);
+        if (!checked.ok) {
+          res.status(400).json({ error: checked.error });
+          return;
+        }
+        // Canonical order, so two equal grants store identically.
+        normalizedRoles[role] = DOCUMENT_CAPABILITIES.filter((c) => (caps as string[]).includes(c));
+      }
+      effective = JSON.stringify({
+        enabled: obj.enabled === undefined ? true : obj.enabled,
+        roles: normalizedRoles,
+      });
+    } else if (key === ATTACHMENTS_ROLES_KEY) {
       // Two accepted shapes:
       //   `null`            → UNRESTRICTED (every role, including future ones)
       //   ["admin","staff"] → exactly those roles
       // An empty array is a third, distinct meaning: hidden for everyone.
-      // Both settings share this contract, so they share this validation.
       let roles: unknown;
       try {
         roles = JSON.parse(effective);
@@ -344,7 +406,7 @@ settingsRouter.put("/:key", requireAuth, requireRoles("admin"), async (req, res,
       effective = JSON.stringify(normalized);
     } else if (key === "login_mode") {
       effective = value.trim().toLowerCase();
-    } else if (key === SLACK_ENABLED_KEY) {
+    } else if (key === SLACK_ENABLED_KEY || key === TEST_ASSIGNED_ENABLED_KEY) {
       // Store the canonical lower-case "true"/"false" so a reader never has to
       // guess at casing (the value was validated above).
       effective = value.trim().toLowerCase();

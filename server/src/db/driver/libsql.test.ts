@@ -677,3 +677,37 @@ describe("normalizeRow — both drivers must hand the app the same shapes", () =
     expect(parseTimestamp(null)).toBeNull();
   });
 });
+
+// -----------------------------------------------------------------------------
+// Duplicate output column names (found 2026-11-06, docs/plans/google-doc.md §16.13)
+//
+// `mssql` does not overwrite a repeated column name — it COLLAPSES the values
+// into an array. Measured against the live database:
+//
+//   SELECT d.course_title, d.course_title AS course_title FROM dbo.documents d
+//     => { "course_title": ["Math I", "Math I"] }
+//
+// The generated-documents projection selected `d.course_title` raw AND as a
+// COALESCE fallback under the same alias, so every saved row rendered as
+// "Math IMath I" and the edit drawer opened pre-filled with it. The stored value
+// was always correct — the INSERT returned "Math I" and `LEN()` was 6 — which is
+// why this is a projection guard and not a data repair.
+//
+// A SOURCE guard: the defect is the SHAPE of one statement, and reproducing it
+// needs a live SQL Server.
+// -----------------------------------------------------------------------------
+describe("generated-documents projection", () => {
+  const DOCUMENTS = readFileSync(join(SRC_ROOT, "db", "documents.ts"), "utf8");
+
+  it("never selects the raw column under the same alias as the projected value", () => {
+    // `d.course_title,` (no alias) alongside `AS course_title` is the exact shape
+    // that produced the array.
+    expect(DOCUMENTS).not.toMatch(/d\.course_title,/);
+    expect(DOCUMENTS).not.toMatch(/d\.report_status,/);
+  });
+
+  it("aliases the stored column distinctly from the projected one", () => {
+    expect(DOCUMENTS).toContain("d.course_title AS own_course_title");
+    expect(DOCUMENTS).toContain("d.report_status AS own_report_status");
+  });
+});

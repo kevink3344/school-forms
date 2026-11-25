@@ -1,8 +1,7 @@
 import { google, docs_v1 } from "googleapis";
 import { env } from "../config/env.js";
 import {
-  createDocument,
-  getDocumentBySubmission,
+  getDocumentRowForGeneration,
   markDocumentCompleted,
   markDocumentFailed,
   markDocumentPending,
@@ -13,10 +12,10 @@ import {
   getSchool,
   getSubmissionById,
   listSubmissionValues,
-  listFormFields,
 } from "../db/queries.js";
 import type { SubmissionValueRow } from "../db/queries.js";
 import { sendSlackAlert } from "../notify/slack.js";
+import { renderDocumentName, withDuplicateSuffix } from "./document-name.js";
 
 // -----------------------------------------------------------------------------
 // Google Docs generation.
@@ -150,6 +149,55 @@ async function ensureSchoolFolder(
 }
 
 /**
+ * The human path a generated document lands in: `<parent folder name>/<school>`,
+ * e.g. `WCPSS/Documents/Broughton High School`.
+ *
+ * Resolved ONCE, at generation time, and stored on the row
+ * (docs/plans/document-naming.md §4.1, §7.2). Reading it back later would be
+ * wrong: the form's folder can be repointed, a school can be renamed, and the
+ * school subfolder is created lazily — so a recomputed path could name a folder
+ * the file is not in.
+ *
+ * Returns null when no parent is configured (the file goes to the Drive root),
+ * in which case the UI says "not recorded" rather than printing a bare school.
+ */
+async function resolveFolderPath(
+  drive: ReturnType<typeof google.drive>,
+  parentId: string | null,
+  schoolName: string | null
+): Promise<string | null> {
+  if (!parentId) return null;
+  const res = await drive.files.get({
+    fileId: parentId,
+    fields: "name",
+    supportsAllDrives: env.google.isSharedDrive,
+  });
+  const parentName = res.data.name?.trim();
+  return [parentName, schoolName?.trim()].filter(Boolean).join("/") || null;
+}
+
+/**
+ * Where a document generated NOW would be saved: `<parent folder>/<school>`
+ * (docs/plans/document-naming.md §4.2a). Used by the submission page's "Saved
+ * to:" line and by the naming preview, so both describe the same place.
+ *
+ * Unlike `resolveFolderPath` (which records the path a file ACTUALLY landed in),
+ * this is a forward-looking lookup, so it re-resolves the parent from the form.
+ * Returns null when nothing is configured — the files then go to the Drive root,
+ * and the UI says so rather than printing a bare school name.
+ */
+export async function resolveDocumentFolderPath(
+  formFolderId: string | null,
+  schoolId: number | null
+): Promise<string | null> {
+  const parentId = formFolderId?.trim() || env.google.docFolderId || null;
+  if (!parentId) return null;
+  const school = schoolId ? await getSchool(schoolId) : null;
+  const drive = google.drive({ version: "v3", auth: getAuth() });
+  return resolveFolderPath(drive, parentId, school?.name ?? null);
+}
+
+/**
  * Copy the document template into the target Drive folder, naming the new file
  * `<Submission ID>-<Student Name>-<Did Student meet criteria?>`. Returns the
  * new Google Doc id.
@@ -204,10 +252,20 @@ export async function resolveFormFolderId(formId: number): Promise<string | null
  * How the template label maps to the field label in the submission's answers.
  * Case-insensitive. `Student Name` and `School Name` etc. are the literal labels
  * stored on the form; `School` is the parent-side "School" answer label.
+ *
+ * ★ `Course Title` and `Phase 1 Result` are NOT here any more. Since the Generate
+ * Document panel (docs/plans/google-doc.md §16) each document row carries its own
+ * Course Title and Status, and those are what the template gets. The old
+ * answer-derived values remain only as the fallback for rows created by the
+ * retired staff-only checkbox — see `LEGACY_LABEL_TO_FIELD`.
  */
 const LABEL_TO_FIELD: Record<string, string> = {
   "Student Name": "Student Name",
   "School Name": "School",
+};
+
+/** The pre-panel sources, used only for rows whose own inputs are NULL. */
+const LEGACY_LABEL_TO_FIELD: Record<string, string> = {
   "Course Title": "Next Course in Sequence",
   "Phase 1 Result": "Did Student meet criteria?",
 };
@@ -234,8 +292,11 @@ function formatShortDate(d: Date): string {
 
 /**
  * Build the label→value mappings for `replacePlaceholders`. `Date:` is the
- * generation time (not the submission timestamp). All other labels read the
- * submission's field answers case-insensitively.
+ * generation time (not the submission timestamp). `Student Name:` and
+ * `School Name:` read the submission's answers; `Course Title:` and
+ * `Phase 1 Result:` read the DOCUMENT ROW's own inputs, falling back to the
+ * submission's answers only for legacy rows created before the Generate
+ * Document panel existed (docs/plans/google-doc.md §16.4).
  */
 export function buildLabelMappings(
   submission: { public_id: string },
@@ -243,7 +304,8 @@ export function buildLabelMappings(
     field_id: number;
     field_label: string;
     value: string | number | boolean | string[] | null;
-  }[]
+  }[],
+  row?: { course_title: string | null; report_status: string | null }
 ): { label: string; value: string }[] {
   const byLabel = new Map(
     values.map((v) => [v.field_label.trim().toLowerCase(), v.value])
@@ -254,6 +316,14 @@ export function buildLabelMappings(
     const value = byLabel.get(field.trim().toLowerCase());
     mappings.push({ label, value: toText(value ?? null) });
   }
+
+  // The row's own inputs win; the answer is the legacy fallback.
+  const ownCourse = row?.course_title?.trim();
+  const ownResult = row?.report_status?.trim();
+  const legacyCourse = byLabel.get(LEGACY_LABEL_TO_FIELD["Course Title"].toLowerCase());
+  const legacyResult = byLabel.get(LEGACY_LABEL_TO_FIELD["Phase 1 Result"].toLowerCase());
+  mappings.push({ label: "Course Title", value: ownCourse || toText(legacyCourse ?? null) });
+  mappings.push({ label: "Phase 1 Result", value: ownResult || toText(legacyResult ?? null) });
 
   mappings.push({ label: "Date", value: formatShortDate(new Date()) });
   return mappings;
@@ -313,9 +383,17 @@ export async function replacePlaceholders(
         deleteContentRange: { range: { startIndex: e.start, endIndex: e.end } },
       });
     }
-    requests.push({
-      insertText: { location: { index: e.start }, text: e.value },
-    });
+    // ★ Skip a zero-length insert. The Docs API rejects
+    // `insertText` with `text: ""` — "Insert text requests must specify text to
+    // insert" — and the whole batch fails with it, so ONE label whose answer is
+    // blank (a form with no "Course Title" answer, say) used to fail the entire
+    // document. An empty value has already been handled by the delete above:
+    // the label is left as a bare `Label:`, which is the intended rendering.
+    if (e.value !== "") {
+      requests.push({
+        insertText: { location: { index: e.start }, text: e.value },
+      });
+    }
   }
 
   if (requests.length > 0) {
@@ -338,8 +416,12 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     const submission = await getSubmissionById(submissionId);
     if (!submission) throw new Error("Submission not found");
 
+    // The row's own inputs — what staff typed in the Generate Document panel.
+    const row = await getDocumentRowForGeneration(dbId);
+    if (!row) throw new Error("Document row not found");
+
     const values = await listSubmissionValues(submission.id);
-    const mappings = buildLabelMappings(submission, values);
+    const mappings = buildLabelMappings(submission, values, row);
 
     // Resolve the per-school folder (under the org's Drive parent) and build the
     // file name.
@@ -348,15 +430,35 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     const drive = google.drive({ version: "v3", auth: getAuth() });
     const formParentId = await resolveParentFolderId(submission.form_id);
     const parentId = await ensureSchoolFolder(drive, schoolName, formParentId);
-    const docName = buildDocumentName(submission.public_id, values);
+    const form = await getForm(submission.form_id);
+    // The form's own naming template, or the built-in name when it has none
+    // (docs/plans/document-naming.md §5.1, decision D2).
+    const { name: baseName } = renderDocumentName(form?.doc_name_template ?? null, {
+      studentName: labelValue(values, "student name"),
+      status: row.report_status?.trim() || labelValue(values, "did student meet criteria?"),
+      courseTitle: row.course_title?.trim() || labelValue(values, "next course in sequence"),
+      schoolName: schoolName ?? "",
+      submissionId: submission.public_id,
+      formTitle: form?.title ?? "",
+      schoolYear: submission.school_year ?? "",
+      submittedAt: submission.submitted_at ?? null,
+    });
+    // A duplicate name would otherwise become Drive's silent `(1)`; we take the
+    // `-2` suffix ourselves so the row can show the name that actually exists
+    // (docs/plans/document-naming.md §9.1).
+    const docName = await uniqueDocumentName(drive, baseName, parentId);
 
     const docId = await copyTemplate(docName, parentId);
     await replacePlaceholders(docId, mappings);
-    await markDocumentCompleted(dbId, docId);
+    // Record WHERE it landed and WHAT it is called, as they are now
+    // (docs/plans/document-naming.md §4.1). Both are resolved from the same
+    // parent/school the copy just used, so the stored path cannot describe a
+    // folder this file is not in.
+    const folderPath = await resolveFolderPath(drive, formParentId, schoolName);
+    await markDocumentCompleted(dbId, docId, { folderPath, fileName: docName });
 
     // Admin Slack alert (not parents) — fire-and-forget. Best-effort; a Slack
     // failure never surfaces to the staff who triggered the generation.
-    const form = await getForm(submission.form_id);
     await sendSlackAlert(
       `📄 Document created for *${submission.public_id}*`,
       [
@@ -387,125 +489,103 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
 }
 
 /**
- * Core orchestrator: create/copy/fill the doc for a submission, then record the
- * outcome. Idempotent — if a Pending/Completed row already exists, it returns
- * without doing anything; a Failed row is retried. Errors are caught and written
- * to the row as `Failed` rather than rethrown (the staff save already returned).
+ * Core orchestrator for ONE row: create/copy/fill the doc for that document row,
+ * then record the outcome. Idempotent per row — a row that is already Completed
+ * is left untouched, and a Pending/Failed row is (re)run from its own inputs.
+ *
+ * ★ Whether a re-run is ALLOWED is the caller's decision, not this function's:
+ * the one-shot rule (staff generate once, admin may override — §16.2 R11) is
+ * enforced by `canGenerateDocument` in the route. Keeping the policy out of here
+ * means the admin override and the first generation run the same code.
+ *
+ * Errors are caught and written to the row as `Failed` rather than rethrown (the
+ * HTTP response has already been sent).
  */
-export async function generateDocument(
-  submissionId: number,
-  createdBy: number
-): Promise<void> {
-  // Idempotent: skip if a Pending/Completed row already exists; re-run if Failed.
-  const existing = await getDocumentBySubmission(submissionId);
-  if (existing && existing.status !== "Failed") return;
+export async function generateDocument(dbId: number): Promise<void> {
+  const row = await getDocumentRowForGeneration(dbId);
+  if (!row) return;
+  if (row.status === "Completed") return; // already done — nothing to do
 
-  if (existing) {
-    // Reset a prior failure so the row shows Pending while this retry runs.
-    await markDocumentPending(existing.id);
-    await runGeneration(submissionId, existing.id);
-    return;
+  await markDocumentPending(dbId);
+  await runGeneration(row.submission_id, dbId);
+}
+
+/**
+ * Force a brand-new Google Doc from a row's current inputs, even when the row is
+ * already Completed. This is the ADMIN OVERRIDE path (§16.2 R11): it copies the
+ * template again and repoints the row at the new file, so the staff member sees
+ * one document per row while an admin can replace a bad one.
+ *
+ * Returns the row, reset to Pending, so the caller can render it immediately.
+ */
+export async function regenerateDocument(dbId: number): Promise<Document | null> {
+  const row = await getDocumentRowForGeneration(dbId);
+  if (!row) return null;
+  await markDocumentPending(dbId);
+  // Fire-and-forget: the caller already has the Pending row to render.
+  void runGeneration(row.submission_id, dbId).catch(() => undefined);
+  return getDocumentRowForGeneration(dbId);
+}
+
+/** A submission answer as text, by field label (case-insensitive). */
+function labelValue(values: SubmissionValueRow[], label: string): string {
+  const wanted = label.toLowerCase();
+  const hit = values.find((v) => v.field_label.trim().toLowerCase() === wanted);
+  return hit ? toText(hit.value) : "";
+}
+
+/**
+ * Make `name` unique within `parentId` by appending `-2`, `-3`, … (decision D4).
+ *
+ * ★ Drive does not fail on a duplicate — it silently appends ` (1)`, which is the
+ * worst outcome: the file exists, the row points at the right id, and nothing
+ * says the name changed. Taking the suffix ourselves means the row can store the
+ * name that actually exists (docs/plans/document-naming.md §9.1).
+ *
+ * The existence check is a `files.list` on the exact name, so it costs one extra
+ * call only when the first candidate is taken.
+ */
+async function uniqueDocumentName(
+  drive: ReturnType<typeof google.drive>,
+  name: string,
+  parentId: string | null
+): Promise<string> {
+  if (!parentId) return name;
+  for (let attempt = 1; attempt <= 50; attempt++) {
+    const candidate = withDuplicateSuffix(name, attempt);
+    const res = await drive.files.list({
+      q: `'${parentId}' in parents and name = '${escapeDriveQuery(candidate)}' and trashed = false`,
+      fields: "files(id)",
+      supportsAllDrives: env.google.isSharedDrive,
+      includeItemsFromAllDrives: env.google.isSharedDrive,
+      spaces: "drive",
+    });
+    if ((res.data.files?.length ?? 0) === 0) return candidate;
   }
-
-  const created = await createDocument(submissionId, createdBy);
-  await runGeneration(submissionId, created.id);
+  // 50 collisions is not a name problem any more; let Drive disambiguate.
+  return name;
 }
 
 /**
- * Force a brand-new document from the submission's CURRENT values. Unlike
- * `generateDocument` this is allowed even when a Completed row already exists:
- * it inserts a fresh Pending row (returned to the caller so the UI can show it
- * immediately), then runs the Google generation in the background. This powers
- * the "Regenerate" action, so a staff member can correct a submission and
- * produce an updated document reflecting those changes.
+ * The real name of a Drive file, for a row generated before names were recorded
+ * (docs/plans/document-naming.md §4.4).
  *
- * Returns the newly-created Pending row.
+ * Cheap and safe: one `files.get` on an id we already hold, returning null on any
+ * error so a Drive hiccup degrades the name to "not recorded" rather than
+ * breaking the page.
  */
-export async function regenerateDocument(
-  submissionId: number,
-  createdBy: number
-): Promise<Document> {
-  const created = await createDocument(submissionId, createdBy);
-  // Fire-and-forget: the caller already has the new Pending row to render.
-  void runGeneration(submissionId, created.id).catch(() => undefined);
-  return created;
-}
-
-/**
- * Build the Google Doc file name: `<Submission ID>-<Student Name>-<Did Student
- * meet criteria?>`, e.g. `CDM2-00001-Amy Anderson-Met`. Values are read from the
- * submission's answers case-insensitively; missing/invalid components fall back
- * to empty-string segments so the name stays well-formed.
- */
-function buildDocumentName(
-  submissionId: string,
-  values: SubmissionValueRow[]
-): string {
-  const byLabel = new Map(
-    values.map((v) => [v.field_label.trim().toLowerCase(), toText(v.value)])
-  );
-  const student = byLabel.get("student name") ?? "";
-  const criteria = byLabel.get("did student meet criteria?") ?? "";
-  return [submissionId, student, criteria]
-    .map((part) => sanitizeFileName(part))
-    .filter(Boolean)
-    .join("-");
-}
-
-/**
- * Idempotent guard used by the staff-save route. Locates a staff-only "Generate
- * document" checkbox in the submission's form and, if it's checked, triggers
- * generation after the values are saved. Fire-and-forget: never throws.
- *
- * ★ Fire-and-forget is what makes this race the admin permanent delete: the job
- * holds no handle the delete can observe, so if a `documents` INSERT from here
- * lands between that delete's child removes and its parent remove, the delete
- * fails with a 500 instead of a 204. Deliberately documented rather than guarded
- * — closing it needs a cascade change on a database this app does not own, or a
- * lock shared across app instances, and a per-process guard would guarantee
- * nothing under scale-out. See `deleteSubmission` in db/queries.ts and the
- * Swagger description on DELETE /api/submissions/{publicId}.
- */
-export async function maybeGenerateDocument(
-  submissionId: number,
-  createdBy: number,
-  answers: { field_id: number; value: string | number | boolean | string[] | null }[]
-): Promise<void> {
+export async function getDriveFileName(documentId: string): Promise<string | null> {
   try {
-    const submission = await getSubmissionById(submissionId);
-    if (!submission) return;
-
-    const fields = await listFormFields(submission.form_id);
-    const gen = fields.find(
-      (f) =>
-        f.staff_only &&
-        f.type === "checkbox" &&
-        f.label.trim().toLowerCase() === "generate document"
-    );
-    if (!gen) return;
-
-    // ★ `Number(...)` on BOTH sides — "convert at the COMPARISON" (routes/users.ts
-    // states the rule, measured against a live database). `gen.id` comes straight
-    // from `listFormFields`, i.e. from the database, which hands a numeric column
-    // back as TEXT; `answers[].field_id` has been through `z.coerce.number()` and
-    // is a real number. `5 === "5"` is false, so the checkbox looked UNTICKED and
-    // no document was generated — silently, because this hook returns `void`
-    // inside a try/catch and has no way to report anything.
-    const saved = answers.find((a) => Number(a.field_id) === Number(gen.id));
-    if (!saved || !readCheckbox(saved.value)) return;
-
-    // Fire-and-forget generation; do not block the save response.
-    void generateDocument(submissionId, createdBy).catch(() => undefined);
+    const drive = google.drive({ version: "v3", auth: getAuth() });
+    const res = await drive.files.get({
+      fileId: documentId,
+      fields: "name",
+      supportsAllDrives: env.google.isSharedDrive,
+    });
+    return res.data.name?.trim() || null;
   } catch {
-    // Never let the generation hook break the staff save.
+    return null;
   }
-}
-
-function readCheckbox(value: string | number | boolean | string[] | null): boolean {
-  if (Array.isArray(value)) return value.length > 0;
-  if (value === null || value === undefined) return false;
-  const s = String(value);
-  return s !== "" && s !== "0" && s !== "false";
 }
 
 /**

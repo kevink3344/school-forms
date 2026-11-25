@@ -7,6 +7,7 @@ import { PageHead, formStatusBadge } from "../../components/layout";
 import { useAuth } from "../../context/AuthContext";
 import { useRoleCatalog, roleLabelFor, BUILT_IN_ROLES } from "../../lib/roles";
 import { Toggle } from "../../components/Toggle";
+import { DocumentNamePanel } from "../../components/DocumentNamePanel";
 
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "text", label: "Text" },
@@ -106,6 +107,12 @@ export default function AdminFormDesigner() {
   // Per-form Google Drive folder override + live validation. `null` = not yet
   // checked; `true`/`false` reflect a valid/invalid folder id.
   const [docFolderId, setDocFolderId] = useState("");
+  // Document file-name template (docs/plans/document-naming.md §5.1). "" means
+  // the built-in name; the saved value is `null` in that case.
+  const [docNameTemplate, setDocNameTemplate] = useState("");
+  // The SAVED template, so "Reset to default" only offers itself when there is
+  // actually something stored to clear.
+  const [savedDocNameTemplate, setSavedDocNameTemplate] = useState<string | null>(null);
   const [docFolderValid, setDocFolderValid] = useState<boolean | null>(null);
   const [docFolderName, setDocFolderName] = useState("");
 
@@ -190,6 +197,8 @@ export default function AdminFormDesigner() {
         setDescription(f.description ?? "");
         setPrefix(f.code ?? "");
         setDocFolderId(f.doc_folder_id ?? "");
+        setDocNameTemplate(f.doc_name_template ?? "");
+        setSavedDocNameTemplate(f.doc_name_template ?? null);
         setGoogleFormUrl(f.google_form_url ?? "");
         setLinkFieldIds(f.link_field_ids ?? []);
         setAttachmentsEnabled(f.attachments_enabled ?? false);
@@ -324,6 +333,7 @@ export default function AdminFormDesigner() {
         // server-side, but omitting the key states the intent at the call site).
         ...(prefix.trim() ? { code: prefix.trim() } : {}),
         doc_folder_id: docFolderId.trim() || null,
+        doc_name_template: docNameTemplate.trim() || null,
         google_form_url: googleFormUrl.trim() || null,
         // Staff Attachments. Both are sent ALWAYS so clearing every role toggle
         // is a real clear, and `null` stays null (unrestricted) rather than
@@ -359,6 +369,8 @@ export default function AdminFormDesigner() {
       setDescription(fresh.description ?? "");
       setPrefix(fresh.code ?? "");
       setDocFolderId(fresh.doc_folder_id ?? "");
+      setDocNameTemplate(fresh.doc_name_template ?? "");
+      setSavedDocNameTemplate(fresh.doc_name_template ?? null);
       setGoogleFormUrl(fresh.google_form_url ?? "");
       setLinkFieldIds(fresh.link_field_ids ?? []);
       setAttachmentsEnabled(fresh.attachments_enabled ?? false);
@@ -636,6 +648,19 @@ export default function AdminFormDesigner() {
                 Generated documents for this form are saved to this folder. Leave blank to use the default.
               </div>
             </div>
+
+            {/* Document name (docs/plans/document-naming.md §5.3) — sits beside
+                the folder it names into, so "where" and "what it is called" are
+                configured in one place. */}
+            <DocumentNamePanel
+              formId={formId}
+              template={savedDocNameTemplate}
+              value={docNameTemplate}
+              onChange={(next) => {
+                setDocNameTemplate(next);
+                setDirty(true);
+              }}
+            />
 
             <div className="filter-group" style={{ minWidth: 0 }}>
               <label>Google Form URL</label>

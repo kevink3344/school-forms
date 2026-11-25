@@ -280,6 +280,11 @@ export interface Form {
   // Per-form so different admins can route their forms' documents to different
   // Drive locations.
   doc_folder_id: string | null;
+  // Token template for the generated document's FILE NAME
+  // (docs/plans/document-naming.md §6.1), e.g. `{Student Name}-{Status}-{Date}`.
+  // NULL means the built-in name, so an untouched form behaves exactly as it did
+  // before this column existed (decision D2).
+  doc_name_template: string | null;
   // Optional link to the source Google Form this form mirrors. Purely
   // informational — shown to staff so they can open it. No API integration.
   google_form_url: string | null;
@@ -490,15 +495,82 @@ export interface AdhocField {
 export const DOCUMENT_STATUS = ["Pending", "Completed", "Failed"] as const;
 export type DocumentStatus = (typeof DOCUMENT_STATUS)[number];
 
+// The values staff pick in the Generate Document panel's Status column. They are
+// written into the template's `Phase 1 Result:` label, so the wording is the
+// district's, not the app's — no CHECK constraint on the column, validation lives
+// in schemas.ts so a future value does not need a migration.
+export const REPORT_STATUSES = ["Met", "Not Met"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
 export interface Document {
   id: number;
   submission_id: number;
+  // What staff typed in the Generate Document panel (docs/plans/google-doc.md
+  // §16). NULL on rows created by the retired staff-only checkbox, which had no
+  // per-document title — those fall back to the submission's own answers.
+  course_title: string | null;
+  report_status: string | null;
   document_id: string | null;
+  // Where the file actually landed, recorded AT GENERATION TIME
+  // (docs/plans/document-naming.md §4.1). Never recomputed on read: the form's
+  // folder, the school's name and the lazily-created school subfolder can all
+  // change afterwards, so a recomputed path could describe a folder the file is
+  // not in. NULL on rows generated before this shipped.
+  folder_path: string | null;
+  // The sanitized name actually sent to Drive — not the template output, so what
+  // the UI shows is what exists (including any -2 duplicate suffix).
+  file_name: string | null;
   status: DocumentStatus;
   created_by: number | null;
   created_at: Date;
   updated_at: Date;
   error: string | null;
+}
+
+import { canOverwriteDocuments } from "../settings-roles.js";
+
+// Test Assigned (docs/plans/test-assigned.md §3.3). One row per (Course Title,
+// Assigned) pair on a submission — a repeating group, so a child table rather
+// than a form field.
+export const TEST_ASSIGNED_VALUES = ["Yes", "No"] as const;
+export type TestAssignedValue = (typeof TEST_ASSIGNED_VALUES)[number];
+
+export interface TestAssignment {
+  id: number;
+  submission_id: number;
+  course_title: string;
+  assigned: TestAssignedValue;
+  created_by: number | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/**
+ * Has this row already been generated (or attempted)? One-shot rule: staff may
+ * generate a row ONCE; after that only an admin may override
+ * (docs/plans/google-doc.md §16.2 R11). A Failed row counts as used — the
+ * attempt happened, and the cause is usually the Drive folder or credentials,
+ * which a staff member cannot fix by pressing it again.
+ */
+export function documentIsUsed(doc: Pick<Document, "status" | "document_id">): boolean {
+  return doc.status !== "Pending" || !!doc.document_id;
+}
+
+/**
+ * May this actor generate this row? Staff: only an unused row. A role holding the
+ * **Overwrite** capability: always (docs/plans/google-doc.md §17).
+ *
+ * `documentsLink` is the raw `documents_link` setting. It is a parameter rather
+ * than an import so this module stays free of the settings layer; the route has
+ * the value already.
+ */
+export function canGenerateDocument(
+  doc: Pick<Document, "status" | "document_id">,
+  role: string,
+  documentsLink?: string | null
+): boolean {
+  if (!documentIsUsed(doc)) return true;
+  return canOverwriteDocuments(documentsLink, role);
 }
 
 // A document row enriched with the labels shown on the Documents list page.
@@ -2144,6 +2216,96 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
   // as the attachment index above.
   `${indexGuard("IX_submission_links_submission", "submission_links", ["submission_id"])}
      CREATE INDEX IX_submission_links_submission ON dbo.submission_links(submission_id);`,
+
+  // ---------------------------------------------------------------------
+  // Generate Document panel (docs/plans/google-doc.md §16.3)
+  //
+  // One `documents` row is now one PENDING DOCUMENT, created by staff in the
+  // panel, and it carries its own inputs: the Course Title they typed and the
+  // Status they picked. Both are NULL on rows created by the retired staff-only
+  // "Generate document" checkbox, which had no per-document title; the read path
+  // falls back to the submission's own answers for those.
+  //
+  // `report_status` is deliberately NOT called `status` — that column already
+  // exists and means Pending/Completed/Failed. No CHECK constraint: the value is
+  // written into the template's `Phase 1 Result:` label, so the wording belongs
+  // to the district, and validation lives in schemas.ts where a bad value can
+  // still be rejected with a message (same reasoning as submission_links.url).
+  // ---------------------------------------------------------------------
+  `IF COL_LENGTH('dbo.documents', 'course_title') IS NULL
+     ALTER TABLE dbo.documents ADD course_title NVARCHAR(200) NULL;`,
+
+  `IF COL_LENGTH('dbo.documents', 'report_status') IS NULL
+     ALTER TABLE dbo.documents ADD report_status NVARCHAR(20) NULL;`,
+
+  // ---------------------------------------------------------------------
+  // Where the file landed (docs/plans/document-naming.md §4.1, §6.2)
+  //
+  // Recorded at generation time and NEVER recomputed on read: the form's folder,
+  // the school's name and the lazily-created school subfolder can all change
+  // afterwards, so a recomputed path could name a folder the file is not in.
+  // Both NULL on rows generated before this shipped; the UI says "not recorded"
+  // rather than guessing.
+  //
+  // `file_name` is the SANITIZED name actually sent to Drive — not the template
+  // output — so what the UI shows is what exists, including any `-2` suffix.
+  // ---------------------------------------------------------------------
+  `IF COL_LENGTH('dbo.documents', 'folder_path') IS NULL
+     ALTER TABLE dbo.documents ADD folder_path NVARCHAR(500) NULL;`,
+
+  `IF COL_LENGTH('dbo.documents', 'file_name') IS NULL
+     ALTER TABLE dbo.documents ADD file_name NVARCHAR(300) NULL;`,
+
+  // ---------------------------------------------------------------------
+  // Configurable document name (docs/plans/document-naming.md §6.1)
+  //
+  // A token template such as `{Student Name}-{Status}-{Date}`. NULL means the
+  // built-in name (`<Submission ID>-<Student Name>-<Course Title>-<Status>`), so
+  // every existing form behaves exactly as it does today until an admin opts in
+  // (decision D2). Per form only — there is deliberately no global fallback
+  // (D1), so this column is the single source of a form's naming rule.
+  // ---------------------------------------------------------------------
+  `IF COL_LENGTH('dbo.forms', 'doc_name_template') IS NULL
+     ALTER TABLE dbo.forms ADD doc_name_template NVARCHAR(300) NULL;`,
+
+  // ---------------------------------------------------------------------
+  // Test Assigned (docs/plans/test-assigned.md §3.1)
+  //
+  // One row per (Course Title, Assigned) PAIR for a submission. A repeating
+  // group, which is why it is a child table and not a form field: a
+  // `form_fields` row holds ONE value per submission, so it cannot express
+  // "three course/assigned pairs".
+  //
+  // `assigned` is the WORD ('Yes'/'No'), not a BIT: it is shown and exported as
+  // the words staff picked, the same rule REPORT_STATUSES follows. The CHECK is
+  // right here (unlike documents.report_status) because this is a closed
+  // two-value choice the UI itself offers — a third value would be a bug, not a
+  // configuration.
+  //
+  // `created_by` is SET NULL so deleting a user never blocks on a row they once
+  // wrote. ON DELETE CASCADE from submissions matches every other child table;
+  // the table is also listed in SUBMISSION_CHILD_TABLES so the permanent delete
+  // removes it explicitly.
+  // ---------------------------------------------------------------------
+  `IF OBJECT_ID('dbo.test_assignments', 'U') IS NULL
+   CREATE TABLE dbo.test_assignments (
+     id            INT IDENTITY(1,1) PRIMARY KEY,
+     submission_id INT NOT NULL,
+     course_title  NVARCHAR(200) NOT NULL,
+     assigned      NVARCHAR(3) NOT NULL,
+     created_by    INT NULL,
+     created_at    DATETIME2 NOT NULL CONSTRAINT DF_test_assignments_created_at DEFAULT SYSUTCDATETIME(),
+     updated_at    DATETIME2 NOT NULL CONSTRAINT DF_test_assignments_updated_at DEFAULT SYSUTCDATETIME(),
+     CONSTRAINT FK_test_assignments_submission FOREIGN KEY (submission_id) REFERENCES dbo.submissions(id) ON DELETE CASCADE,
+     CONSTRAINT FK_test_assignments_creator FOREIGN KEY (created_by) REFERENCES dbo.users(id) ON DELETE SET NULL,
+     CONSTRAINT CK_test_assignments_assigned CHECK (assigned IN ('Yes','No'))
+   );`,
+
+  // Its own batch (error 207), declared through indexGuard so
+  // expectedIndexNames() sees it and the boot-time "N indexes MISSING" warning
+  // stays honest.
+  `${indexGuard("IX_test_assignments_submission", "test_assignments", ["submission_id"])}
+     CREATE INDEX IX_test_assignments_submission ON dbo.test_assignments(submission_id);`,
 ];
 
 // A saved report configuration. `filters`/`columns` are JSON strings in the DB

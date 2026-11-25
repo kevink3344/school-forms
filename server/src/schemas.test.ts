@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   bulkUpdateSubmissionValuesSchema,
+  createDocumentSchema,
   createSubmissionSchema,
   createWebhookSubmissionSchema,
   decideAccessSchema,
@@ -10,6 +11,7 @@ import {
   requestAccessSchema,
   submissionAnswerSchema,
   updateFormSchema,
+  updateDocumentSchema,
   updateSubmissionValuesSchema,
   withdrawAccessSchema,
 } from "./schemas.js";
@@ -447,5 +449,65 @@ describe("promoteAdhocFieldSchema", () => {
 
   it("CONTROL: rejects a non-boolean backfill", () => {
     expect(promoteAdhocFieldSchema.safeParse({ backfill: "yes" }).success).toBe(false);
+  });
+});
+
+
+// -----------------------------------------------------------------------------
+// Generate Document panel (docs/plans/google-doc.md §16.6)
+//
+// A row is created from what staff TYPE, so the Course Title is required and the
+// Status is one of the two labels the template's `Phase 1 Result:` accepts. The
+// id is coerced for the same reason every other transmitted id is: the client
+// echoes back a number it was served, and one driver serves numeric columns as
+// text.
+// -----------------------------------------------------------------------------
+describe("createDocumentSchema", () => {
+  const valid = { submission_id: 7, course_title: "Math I", report_status: "Met" };
+
+  it("accepts a well-formed row", () => {
+    expect(createDocumentSchema.safeParse(valid).success).toBe(true);
+  });
+
+  it("coerces a text submission_id to a number", () => {
+    const parsed = createDocumentSchema.parse({ ...valid, submission_id: "7" });
+    expect(parsed.submission_id).toBe(7);
+    expect(typeof parsed.submission_id).toBe("number");
+  });
+
+  it("trims the Course Title", () => {
+    expect(createDocumentSchema.parse({ ...valid, course_title: "  Spanish I  " }).course_title).toBe(
+      "Spanish I"
+    );
+  });
+
+  it("refuses an empty or whitespace-only Course Title", () => {
+    for (const course_title of ["", "   "]) {
+      const parsed = createDocumentSchema.safeParse({ ...valid, course_title });
+      expect(parsed.success, `"${course_title}" should be refused`).toBe(false);
+    }
+  });
+
+  it("refuses a Course Title longer than the column", () => {
+    expect(createDocumentSchema.safeParse({ ...valid, course_title: "x".repeat(201) }).success).toBe(
+      false
+    );
+  });
+
+  it("refuses a Status outside Met / Not Met", () => {
+    expect(createDocumentSchema.safeParse({ ...valid, report_status: "Maybe" }).success).toBe(false);
+  });
+});
+
+describe("updateDocumentSchema", () => {
+  it("takes the same inputs and refuses a submission_id it would ignore", () => {
+    // A row never moves between submissions, so the edit body has no
+    // submission_id — and an unexpected one is dropped, not honoured.
+    const parsed = updateDocumentSchema.parse({
+      course_title: "Biology I",
+      report_status: "Not Met",
+      submission_id: 99,
+    });
+    expect(parsed).toEqual({ course_title: "Biology I", report_status: "Not Met" });
   });
 });

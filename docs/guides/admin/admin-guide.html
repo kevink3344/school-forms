@@ -51,6 +51,7 @@
         <li>Staff-only fields and access <span class="fig-ref">— Figure 10</span></li>
         <li>Visibility: public and private <span class="fig-ref">— Figure 11</span></li>
         <li>Staff attachments <span class="fig-ref">— the Attachments card</span></li>
+        <li>Naming the generated documents <span class="fig-ref">— Figure 12</span></li>
       </ol>
     </li>
     <li>Access requests <span class="fig-ref">— Figure 13</span></li>
@@ -61,7 +62,13 @@
       </ol>
     </li>
     <li>Webhook Log <span class="fig-ref">— Figure 16</span></li>
-    <li>Generated Documents <span class="fig-ref">— Figure 17</span></li>
+    <li>Documents
+      <ol>
+        <li>The Generate Document card on a submission</li>
+        <li>Where documents are saved</li>
+        <li>The Documents list <span class="fig-ref">— Figure 17</span></li>
+      </ol>
+    </li>
     <li>Your account <span class="fig-ref">— Figure 18</span></li>
     <li>Reference
       <ol>
@@ -396,6 +403,8 @@ exactly as described in the <a href="staff-guide.pdf">Staff Guide</a>, Part 5.</
       <li><strong>Description</strong> — an optional note shown to parents.</li>
       <li><strong>Drive Folder ID</strong> — where generated documents are saved. A green
           <strong>Valid</strong> check means the folder is reachable.</li>
+      <li><strong>Document name</strong> — the file-name pattern for generated documents; see
+          <a href="#s38">3.8</a>. Leave it blank for the built-in name.</li>
       <li><strong>Google Form URL</strong> — an optional link shown to staff. Nothing is fetched
           from it; it is information only.</li>
     </ol>
@@ -531,6 +540,90 @@ exactly as described in the <a href="staff-guide.pdf">Staff Guide</a>, Part 5.</
      recorded in the <a href="#part6">Webhook Log</a> — publishing the form again makes them
      deliverable.</p>
 </div>
+
+<h2 id="s38">3.8 Naming the generated documents</h2>
+
+<p>Under <strong>Drive Folder ID</strong> in the designer there is a <strong>Document name</strong>
+panel. It controls the <em>file name</em> of every document this form generates. Leave it blank and
+the app uses its built-in name:
+<code>&lt;Submission ID&gt;-&lt;Student Name&gt;-&lt;Course Title&gt;-&lt;Status&gt;</code>.</p>
+
+<p>To choose your own, click the token chips to build a pattern. Each chip inserts a placeholder
+that is replaced with real data at the moment the document is made — you never type the braces
+yourself.</p>
+
+<figure class="shot">
+  <div class="shot-frame">
+    <img src="images/A19-document-name.png" alt="The Document name panel with token chips, a template and a live preview">
+    <span class="pin" style="--x:10%;--y:34%">1</span>
+    <span class="pin" style="--x:50%;--y:52%">2</span>
+    <span class="pin" style="--x:18%;--y:58%">3</span>
+  </div>
+  <figcaption>
+    <span class="fig-label">Figure 12 — The Document name panel.</span>
+    <ol>
+      <li>The <strong>token chips</strong>. Clicking one inserts it at the cursor.</li>
+      <li>The <strong>pattern</strong> you are building.</li>
+      <li>The <strong>preview</strong> — the name this form's most recent submission would
+          produce, and where it would be saved.</li>
+    </ol>
+  </figcaption>
+</figure>
+
+<table>
+  <thead>
+    <tr><th>Token</th><th>Becomes</th><th>Example</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>{Student Name}</code></td><td>The student's name</td><td>Amy Anderson</td></tr>
+    <tr><td><code>{Status}</code></td><td>The row's Status</td><td>Met</td></tr>
+    <tr><td><code>{Course Title}</code></td><td>The row's Course Title</td><td>Math I</td></tr>
+    <tr><td><code>{Date}</code></td><td>The <strong>submission</strong> date</td><td>2026-11-08</td></tr>
+    <tr><td><code>{School}</code></td><td>The school's name</td><td>Broughton High School</td></tr>
+    <tr><td><code>{Submission ID}</code></td><td>The submission's public id</td><td>CDM2-00001</td></tr>
+    <tr><td><code>{Form}</code></td><td>The form's title</td><td>CDM Google Form</td></tr>
+    <tr><td><code>{Year}</code></td><td>The school year</td><td>2026-2027</td></tr>
+  </tbody>
+</table>
+
+<p>For example, <code>{Student Name}-{Status}-{Date}</code> produces
+<strong>Amy Anderson-Met-2026-11-08</strong>. Anything that is not a token is kept as plain text,
+so <code>CDM {Student Name} ({Status})</code> produces <strong>CDM Amy Anderson (Met)</strong>.</p>
+
+<div class="callout tip">
+  <span class="callout-title">Watch the preview before you save</span>
+  <p>As you type, a preview line shows the name that will be produced, using this form's most
+     recent submission — and it says which submission it used. The preview is rendered by the same
+     code that names the real file, so what you see is what you get.</p>
+</div>
+
+<div class="callout warning">
+  <span class="callout-title">A mistyped token is written literally</span>
+  <p>If you type <code>{Studnet Name}</code>, the preview warns you in red and the file will
+     literally be called <code>…-{Studnet Name}</code>. Nothing breaks — but the mistake reaches
+     every document made from then on, so fix it while the warning is showing.</p>
+</div>
+
+<div class="callout">
+  <span class="callout-title">{Date} is the submission date, not the day you generate</span>
+  <p>The <code>Date:</code> line printed <em>inside</em> the document records when the document was
+     produced. The <code>{Date}</code> token in the file name records when the <strong>submission</strong>
+     arrived. Regenerating a November submission in December therefore gives a file named with the
+     November date and a body dated December — that is intended: the name identifies the
+     submission, the body records the document.</p>
+</div>
+
+<div class="callout">
+  <span class="callout-title">Two documents with the same name</span>
+  <p>A pattern without <code>{Course Title}</code> cannot tell two rows for one student apart on the
+     same day. Rather than letting Google Drive silently add its own <code>(1)</code>, the app
+     appends <code>-2</code>, <code>-3</code> and so on, so the names stay next to each other in the
+     folder listing. The Documents list always shows the name that actually exists.</p>
+</div>
+
+<p><strong>Reset to default</strong> clears the pattern and returns the form to the built-in name.
+The setting is <strong>per form</strong> — there is no global default, so each form keeps its own
+rule.</p>
 
 <!-- ======================================================================
      PART 4
@@ -681,17 +774,65 @@ every response Google Forms posted to the app, <em>including the ones it rejecte
 <!-- ======================================================================
      PART 7
      ====================================================================== -->
-<h1 id="part7">7. Generated Documents</h1>
+<h1 id="part7">7. Documents</h1>
+
+<h2>7.1 The Generate Document card on a submission</h2>
+
+<p>Staff add documents from the <strong>Generate Document</strong> card on a submission page, which
+sits between <strong>Staff-only fields</strong> and <strong>Attachments</strong>. Each row holds a
+<strong>Course Title</strong> and a <strong>Status</strong> (<strong>Met</strong> /
+<strong>Not Met</strong>), and produces <strong>its own</strong> Google Doc.</p>
+
+<p>A row can be generated <strong>once</strong>. After that the row shows <strong>View PDF</strong>
+and no <strong>Generate</strong> control — for staff and for you.</p>
+
+<div class="callout">
+  <span class="callout-title">Overriding a generated row (administrators only)</span>
+  <p>On a row that has already been used, you also see a <strong>Regenerate</strong> button — or
+     <strong>Retry</strong> if the attempt failed. It copies the template again using the row's
+     current Course Title and Status and replaces the document the row points at. Staff never see
+     these buttons, and the API refuses the call for any role but administrator.</p>
+</div>
+
+<p>The card appears only when <strong>Settings → Documents</strong> enables Documents for the
+viewer's role.</p>
+
+<h2>7.2 Where documents are saved</h2>
+
+<p>Documents go into the form's <strong>Drive Folder ID</strong> (or the default folder when that is
+blank), inside a sub-folder named for the school:</p>
+
+<pre><code>WCPSS/Documents/Broughton High School/Amy Anderson-Met-2026-11-08</code></pre>
+
+<p>The school sub-folder is created automatically the first time a document is generated for that
+school, and reused afterwards. A submission with no school attached is saved straight into the
+parent folder.</p>
+
+<p>Staff no longer have to guess: the <strong>Generate Document</strong> card names the folder
+directly under its title, with a <strong>Copy</strong> button, and each generated row shows the
+file's real name beneath its controls. The <strong>Documents</strong> list has a
+<strong>Folder</strong> column, and the detail panel shows both the folder and the file name, each
+with a copy button.</p>
+
+<div class="callout">
+  <span class="callout-title">"Not recorded" on older documents</span>
+  <p>The folder and file name are recorded at the moment a document is made. Documents created
+     before this was introduced show <strong>Not recorded — open the document to see it</strong>.
+     The app deliberately does not guess: the form's folder may have changed since, so a
+     recalculated path could point somewhere the file is not.</p>
+</div>
+
+<h2>7.3 The Documents list</h2>
 
 <figure class="shot">
   <div class="shot-frame">
-    <img src="images/A16-documents.png" alt="The Generated Documents table with document links and status badges">
+    <img src="images/A16-documents.png" alt="The Documents table with document links and status badges">
     <span class="pin" style="--x:94.5%;--y:11.3%">1</span>
     <span class="pin" style="--x:74.7%;--y:30.8%">2</span>
     <span class="pin" style="--x:92.1%;--y:25.2%">3</span>
   </div>
   <figcaption>
-    <span class="fig-label">Figure 17 — Generated documents.</span>
+    <span class="fig-label">Figure 17 — Documents.</span>
     <ol>
       <li><strong>Refresh</strong> — reload, useful while a document is still being made.</li>
       <li><strong>Open</strong> opens the Google Doc; <strong>View PDF</strong> previews it here.</li>
@@ -699,10 +840,13 @@ every response Google Forms posted to the app, <em>including the ones it rejecte
           <strong>Completed</strong> or <strong>Failed</strong>. A failed document can be retried
           from its submission.</li>
     </ol>
+    <p class="fig-note">The list is split into <strong>Pending</strong> and <strong>Completed</strong>
+       tabs, and the <strong>Submission</strong> column links back to the submission a document came
+       from.</p>
   </figcaption>
 </figure>
 
-<p>This page appears in the menu only when <strong>Settings → Documents Link</strong> enables it
+<p>This page appears in the menu only when <strong>Settings → Documents</strong> enables it
 for your role.</p>
 
 <!-- ======================================================================

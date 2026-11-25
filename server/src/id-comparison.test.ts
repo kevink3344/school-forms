@@ -46,19 +46,24 @@ describe("ad-hoc route id comparisons (routes/submissions.ts)", () => {
   });
 });
 
-// The same rule in a path with no error to show for it. The document-generation
-// hook compares a submitted `field_id` (a real number, courtesy of `z.coerce`)
-// with a form field's id read from the database (TEXT on one driver). Uncoerced,
-// the "Generate document" checkbox read as UNTICKED and nothing was generated —
-// and the hook returns `void` inside a try/catch, so there was nothing to see.
-// This is why the rule is a guard and not a convention.
+// The same rule in a path with no error to show for it. The retired
+// "Generate document" checkbox hook compared a submitted `field_id` (a real
+// number, courtesy of `z.coerce`) with a form field's id read from the database
+// (TEXT on one driver). Uncoerced, the checkbox read as UNTICKED and nothing was
+// generated — and the hook returned `void` inside a try/catch, so there was
+// nothing to see. The hook is gone (docs/plans/google-doc.md §16: generation is
+// now an explicit per-row action), so what remains to guard is the rest of that
+// module: it still reads ids off rows, and the trap outlives the code that first
+// demonstrated it.
 describe("google/docs.ts id comparison", () => {
-  it("converts BOTH sides before comparing", () => {
-    expect(GOOGLE_DOCS).toContain("Number(a.field_id) === Number(gen.id)");
-  });
-
   it("has no uncoerced field_id comparison left", () => {
     expect(/a\.field_id === gen\.id/.test(GOOGLE_DOCS)).toBe(false);
+  });
+
+  it("compares document row ids as numbers, never with a raw === on a parsed id", () => {
+    // dbId reaches the generator from `Number(req.params.id)`; a raw comparison
+    // against a row id would be `"5" === 5` on the text-id driver.
+    expect(GOOGLE_DOCS).not.toMatch(/\.id === dbId/);
   });
 });
 

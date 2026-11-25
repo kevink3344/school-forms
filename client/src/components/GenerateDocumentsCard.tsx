@@ -1,0 +1,410 @@
+import { useState } from "react";
+import { FileText, Folder, Lock, Pencil, Plus } from "lucide-react";
+import { api, ApiError } from "../lib/api";
+import { DocumentEditDrawer } from "./DocumentEditDrawer";
+import { CopyPathButton } from "./CopyPathButton";
+import {
+  REPORT_STATUSES,
+  documentIsUsed,
+  type DocumentRow,
+  type ReportStatus,
+} from "../types";
+import type { DocumentCapability } from "../lib/settings";
+
+// -----------------------------------------------------------------------------
+// Generate Document card (docs/plans/google-doc.md §16.8).
+//
+// Sits between the Staff-only fields card and the Attachments card on the
+// submission detail page, and only when the server says the Documents feature is
+// enabled for this viewer (`documents_enabled`, resolved from the `documents_link`
+// setting) — this component never re-derives that rule.
+//
+// One row = one document. Staff add a row with "+ Add Pending", type a Course
+// Title, pick a Status and Save; the row then shows a Generate control in its own
+// row. Generating is ONE-SHOT (§16.2 R11): after that the control becomes
+// "View PDF" and only an admin can generate it again.
+// -----------------------------------------------------------------------------
+
+interface GenerateDocumentsCardProps {
+  submissionId: number;
+  documents: DocumentRow[];
+  /**
+   * The viewer's capabilities from the server (`document_capabilities`):
+   * `view` / `generate` / `overwrite` (docs/plans/google-doc.md §17). The card
+   * draws its controls from this, so a View-only role sees the table and the
+   * PDFs but no Add / Generate / edit / delete control.
+   */
+  capabilities: DocumentCapability[];
+  /**
+   * Where a document generated now would be saved
+   * (docs/plans/document-naming.md §4.2a). Null when no folder is configured —
+   * the files then go to the Drive root, which the card says plainly.
+   */
+  folderPath: string | null;
+  /** Reload the submission so a new/updated row is reflected everywhere. */
+  onChanged: () => void;
+  /** Open the slide-out PDF preview for a completed row. */
+  onViewPdf: (doc: DocumentRow) => void;
+}
+
+interface Draft {
+  course_title: string;
+  report_status: ReportStatus;
+}
+
+const EMPTY_DRAFT: Draft = { course_title: "", report_status: "Met" };
+
+export function GenerateDocumentsCard({
+  submissionId,
+  documents,
+  capabilities,
+  folderPath,
+  onChanged,
+  onViewPdf,
+}: GenerateDocumentsCardProps) {
+  // At most one draft at a time: two half-filled rows on a page that also has a
+  // Save button is a way to lose work.
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [draftError, setDraftError] = useState("");
+  // Per-row busy/error state, keyed by document id, so one row's failure renders
+  // under THAT row instead of as a page-level banner.
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [rowError, setRowError] = useState<Record<number, string>>({});
+  // The row open in the edit drawer, if any.
+  const [editing, setEditing] = useState<DocumentRow | null>(null);
+
+  const canGenerate = capabilities.includes("generate");
+  const canOverwrite = capabilities.includes("overwrite");
+  // Edit and Delete are the same grant as adding a row: they change what the
+  // document will say, so a role that cannot generate cannot author one either.
+  const canEdit = canGenerate;
+  const setRowErrorFor = (id: number, message: string) =>
+    setRowError((prev) => ({ ...prev, [id]: message }));
+
+  const clearRowError = (id: number) =>
+    setRowError((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+
+  const openDraft = () => {
+    setDraftError("");
+    setDraft(EMPTY_DRAFT);
+  };
+
+  const saveDraft = async () => {
+    if (!draft) return;
+    const title = draft.course_title.trim();
+    if (!title) {
+      setDraftError("Course Title is required.");
+      return;
+    }
+    setSaving(true);
+    setDraftError("");
+    try {
+      await api.createDocument({
+        submission_id: submissionId,
+        course_title: title,
+        report_status: draft.report_status,
+      });
+      setDraft(null);
+      onChanged();
+    } catch (err) {
+      setDraftError(err instanceof ApiError ? err.message : "Could not save this row");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runRowAction = async (
+    id: number,
+    action: () => Promise<DocumentRow>,
+    fallbackError: string
+  ) => {
+    setBusyId(id);
+    clearRowError(id);
+    try {
+      await action();
+      onChanged();
+    } catch (err) {
+      setRowErrorFor(id, err instanceof ApiError ? err.message : fallbackError);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h3>Generate Document</h3>
+        <span className="sub">
+          Each row produces its own Google Doc, filled from this submission&rsquo;s answers.
+        </span>
+        <span className="lock-tag" style={{ marginLeft: "auto" }}>
+          <Lock size={12} />
+          Staff only
+        </span>
+      </div>
+      <div className="card-body">
+        {/* "Where is it saved?" — answered where the staff member is standing
+            (docs/plans/document-naming.md §4.2a). The folder is resolved from
+            this form and THIS submission's school, so it is specific to the
+            student on screen. */}
+        <div className="doc-saved-to">
+          <Folder size={13} aria-hidden="true" />
+          {folderPath ? (
+            <>
+              <span>
+                Saved to <strong>{folderPath}</strong>
+              </span>
+              <CopyPathButton value={folderPath} label="Copy folder path" />
+            </>
+          ) : (
+            <span>Saved to the default Google Drive folder</span>
+          )}
+        </div>
+
+        {canGenerate && (
+          <div style={{ marginBottom: 14 }}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={saving || draft !== null}
+              title={
+                draft !== null
+                  ? "Save or cancel the row you are editing first"
+                  : "Add a document to generate for this submission"
+              }
+              onClick={openDraft}
+            >
+              <Plus size={14} />
+              Add Pending
+            </button>
+          </div>
+        )}
+
+        <table className="doc-generate-table">
+          <thead>
+            <tr>
+              <th scope="col">Course Title</th>
+              <th scope="col">Status</th>
+              <th scope="col">Generate</th>
+            </tr>
+          </thead>
+          <tbody>
+            {documents.length === 0 && draft === null && (
+              <tr>
+                <td colSpan={3}>
+                  <div className="muted-note" style={{ marginLeft: 0 }}>
+                    No documents yet. Use <strong>Add Pending</strong> to add one.
+                  </div>
+                </td>
+              </tr>
+            )}
+
+            {documents.map((doc) => {
+              const busy = busyId === doc.id;
+              const used = documentIsUsed(doc);
+              // One-shot (R11): an unused row needs `generate`; a used-up row
+              // needs the Overwrite capability.
+              const mayGenerate = !used ? canGenerate : canOverwrite;
+              const awaitingGeneration = doc.status === "Pending" && !doc.document_id;
+              return (
+                <tr key={doc.id}>
+                  <td data-label="Course Title">{doc.course_title || "—"}</td>
+                  <td data-label="Status">{doc.report_status || doc.phase1_result || "—"}</td>
+                  <td data-label="Generate">
+                    <div className="doc-generate-actions">
+                      {awaitingGeneration &&
+                        (busy ? (
+                          <span className="muted-note" style={{ marginLeft: 0 }}>
+                            <span className="spinner spinner-sm" aria-hidden="true" /> Generating…
+                          </span>
+                        ) : mayGenerate ? (
+                          <button
+                            type="button"
+                            className="badge-button"
+                            aria-label={`Generate document for ${doc.course_title || "this row"}`}
+                            onClick={() =>
+                              void runRowAction(
+                                doc.id,
+                                () => api.generateDocument(doc.id),
+                                "Could not generate this document"
+                              )
+                            }
+                          >
+                            <FileText size={12} /> Generate
+                          </button>
+                        ) : null)}
+
+                      {doc.document_id && (
+                        <button
+                          type="button"
+                          className="badge-button"
+                          aria-label={`View PDF for ${doc.course_title || "this row"}`}
+                          onClick={() => onViewPdf(doc)}
+                        >
+                          View PDF
+                        </button>
+                      )}
+
+                      {/* The Overwrite capability (R11): the only way to
+                          generate a row that has already been used up. */}
+                      {canOverwrite && used && (
+                        <button
+                          type="button"
+                          className="badge-button"
+                          disabled={busy}
+                          aria-label={`Regenerate document for ${doc.course_title || "this row"}`}
+                          onClick={() =>
+                            void runRowAction(
+                              doc.id,
+                              () => api.regenerateDocument(doc.id),
+                              "Could not regenerate this document"
+                            )
+                          }
+                        >
+                          {doc.status === "Failed" ? "Retry" : "Regenerate"}
+                        </button>
+                      )}
+
+                      {/* The pencil sits after the Generate control, so the
+                          row reads "do the thing, or change the thing".
+                          An UNGENERATED row is editable by anyone who can
+                          generate; a GENERATED row is admin-only, because the
+                          drawer's only action there is Remove (which trashes the
+                          Drive file) — see document-naming.md §13. */}
+                      {(used ? canOverwrite : canEdit) && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={busy}
+                          aria-label={`Edit ${doc.course_title || "this row"}`}
+                          title={used ? "Manage this document" : "Edit this row"}
+                          onClick={() => setEditing(doc)}
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* The file's real name, recorded at generation
+                        (docs/plans/document-naming.md §4.2b). Muted and
+                        truncating, with the full path in `title` — it is
+                        information, not a control: "Open" is the link.
+                        A row with a Drive file but no recorded name is a legacy
+                        row whose name the server could not read back from
+                        Drive; say so rather than leaving a silent blank. */}
+                    {doc.file_name ? (
+                      <div
+                        className="doc-file-name"
+                        title={[doc.folder_path, doc.file_name].filter(Boolean).join("/")}
+                      >
+                        {doc.file_name}
+                      </div>
+                    ) : doc.document_id ? (
+                      <div className="doc-file-name" title="The file's name was not recorded">
+                        name not recorded
+                      </div>
+                    ) : null}
+
+                    {doc.status === "Failed" && (
+                      <div className="muted-note" style={{ marginLeft: 0, marginTop: 4 }}>
+                        {doc.error || "Generation failed."}
+                        {!canOverwrite && " Ask an administrator to regenerate it."}
+                      </div>
+                    )}
+                    {rowError[doc.id] && (
+                      <div className="alert-error" role="alert" style={{ marginTop: 6 }}>
+                        {rowError[doc.id]}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+
+            {draft && (
+              <tr>
+                <td data-label="Course Title">
+                  <input
+                    type="text"
+                    value={draft.course_title}
+                    maxLength={200}
+                    placeholder="e.g. Math I"
+                    disabled={saving}
+                    aria-label="Course Title"
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setDraft((d) => (d ? { ...d, course_title: value } : d));
+                      if (draftError) setDraftError("");
+                    }}
+                    style={{ width: "100%" }}
+                  />
+                </td>
+                <td data-label="Status">
+                  <select
+                    value={draft.report_status}
+                    disabled={saving}
+                    aria-label="Status"
+                    onChange={(e) => {
+                      const value = e.target.value as ReportStatus;
+                      setDraft((d) => (d ? { ...d, report_status: value } : d));
+                    }}
+                  >
+                    {REPORT_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td data-label="Generate">
+                  <div className="doc-generate-actions">
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={saving}
+                      onClick={() => {
+                        setDraft(null);
+                        setDraftError("");
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={saving}
+                      onClick={() => void saveDraft()}
+                    >
+                      {saving ? "Saving…" : "Save"}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+
+        {draftError && (
+          <div className="alert-error" role="alert" style={{ marginTop: 8 }}>
+            {draftError}
+          </div>
+        )}
+      </div>
+
+      {editing && (
+        <DocumentEditDrawer
+          doc={editing}
+          capabilities={capabilities}
+          onClose={() => setEditing(null)}
+          onChanged={onChanged}
+        />
+      )}
+    </div>
+  );
+}

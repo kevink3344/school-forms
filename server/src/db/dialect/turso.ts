@@ -287,6 +287,23 @@ const TURSO_DDL: string[] = [
    )`,
   `CREATE INDEX IF NOT EXISTS IX_submission_links_submission ON submission_links(submission_id)`,
 
+  // --- test_assignments ------------------------------------------------------
+  // docs/plans/test-assigned.md §3.1. One row per (Course Title, Assigned) PAIR
+  // on a submission — a repeating group, so a child table rather than a form
+  // field. `assigned` is the WORD, not a 0/1 flag, so it reads correctly in every
+  // export; the CHECK mirrors the SQL Server constraint, and SQLite supports CHECK
+  // in CREATE TABLE (it is ALTER TABLE that cannot add one).
+  `CREATE TABLE IF NOT EXISTS test_assignments (
+     id            INTEGER PRIMARY KEY AUTOINCREMENT,
+     submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+     course_title  TEXT NOT NULL,
+     assigned      TEXT NOT NULL CHECK (assigned IN ('Yes','No')),
+     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+     created_at    TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+     updated_at    TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+   )`,
+  `CREATE INDEX IF NOT EXISTS IX_test_assignments_submission ON test_assignments(submission_id)`,
+
   // --- report_views ----------------------------------------------------------
   `CREATE TABLE IF NOT EXISTS report_views (
      id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -688,6 +705,18 @@ export const tursoDialect: Dialect = {
     );
   },
 
+  selectFirstRow({ select, from, where, orderBy }) {
+    // The SQL Server spelling is `SELECT TOP 1 …`; libSQL rejects `TOP`, so the
+    // limit moves to the tail.
+    return (
+      `SELECT ${select}\n` +
+      `     FROM ${from}\n` +
+      `     ${where}\n` +
+      `     ORDER BY ${orderBy}\n` +
+      `     LIMIT 1`
+    );
+  },
+
   upsertSetting() {
     // Replaces the SQL Server MERGE. `RETURNING` reports both the inserted and
     // the updated row, so both branches are covered by one statement.
@@ -766,6 +795,10 @@ export const tursoDialect: Dialect = {
     );
   },
 
+  coalesceColumn(column, fallback) {
+    return `COALESCE(${column}, ${fallback})`;
+  },
+
   submissionLinkLabelSubquery() {
     // The libSQL half of the grid's link text (docs/plans/submission-link-label.md).
     //
@@ -794,15 +827,18 @@ export const tursoDialect: Dialect = {
     );
   },
 
-  submissionHasAttachmentsSubquery() {
-    // The libSQL half of the grid's "this row has attachments or links" marker
-    // (docs/plans/staff-attachments.md §3.7). Identical text to SQL Server —
+  submissionHasDocumentSubquery() {
+    // The libSQL half of the grid's "this row has a generated document" marker
+    // (docs/plans/document-naming.md §15). Identical text to SQL Server —
     // `EXISTS` is standard and both tables carry the same `submission_id` — but
     // declared per dialect so the two engines cannot drift, and with no `dbo.`
     // qualifier, which the libSQL driver would otherwise have to rewrite.
+    //
+    // ★ `document_id IS NOT NULL` is what separates a PRODUCED document from a
+    // `Pending` request; see the SQL Server copy.
     return (
-      `(CASE WHEN EXISTS (SELECT 1 FROM submission_attachments sa WHERE sa.submission_id = s.id)\n` +
-      `           OR EXISTS (SELECT 1 FROM submission_links sl WHERE sl.submission_id = s.id)\n` +
+      `(CASE WHEN EXISTS (SELECT 1 FROM documents d\n` +
+      `                 WHERE d.submission_id = s.id AND d.document_id IS NOT NULL)\n` +
       `        THEN 1 ELSE 0 END)`
     );
   },

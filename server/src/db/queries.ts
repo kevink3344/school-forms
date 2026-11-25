@@ -6,10 +6,13 @@ import { formatSubmissionPublicId, fieldAccessRoles, canSeeField, canUseAttachme
 import type { FormVisibility, SchoolAlias } from "./schema.js";
 import { findAliasedSchoolId, invalidateSchoolAliasCache } from "./school-alias-cache.js";
 import { formVisibilityClause, type FormViewer } from "../access/formAccess.js";
-import { listDocumentsBySubmission } from "./documents.js";
+import { listDocumentsBySubmission, recordDocumentPlacement } from "./documents.js";
+import { listTestAssignments } from "./test-assignments.js";
+import { TEST_ASSIGNED_ENABLED_KEY } from "../settings-roles.js";
 import { listAttachmentsBySubmission, MAX_SUBMISSION_ATTACHMENTS } from "./attachments.js";
 import { listLinksBySubmission } from "./links.js";
-import { validateDriveFolder } from "../google/docs.js";
+import { validateDriveFolder, resolveDocumentFolderPath, getDriveFileName } from "../google/docs.js";
+import { documentsEnabledFor, documentCapabilitiesFor } from "../settings-roles.js";
 import { env } from "../config/env.js";
 import type {
   School,
@@ -26,6 +29,7 @@ import type {
   ListDocumentRow,
   SubmissionAttachment,
   SubmissionLink,
+  TestAssignment,
   SystemMessage,
 } from "./schema.js";
 
@@ -1223,7 +1227,7 @@ export async function listForms(
   return execute<Form>(
     `SELECT f.id, f.title, f.description, f.school_id, f.designer_id, f.organization_id,
             f.status, f.pre_archive_status, f.view_columns, f.code, f.submission_seq,
-            f.doc_folder_id, f.google_form_url, f.visibility, f.link_field_ids,
+            f.doc_folder_id, f.doc_name_template, f.google_form_url, f.visibility, f.link_field_ids,
             f.attachments_enabled, f.attachments_roles,
             f.created_at, f.updated_at,
             (SELECT COUNT(*) FROM dbo.submissions s WHERE s.form_id = f.id) AS submission_count
@@ -1309,6 +1313,7 @@ export async function getForm(id: number, organizationId?: number | null): Promi
   const rows = await execute<Form>(
     `SELECT id, title, description, school_id, designer_id, organization_id, status,
             pre_archive_status, view_columns, code, submission_seq, doc_folder_id,
+            doc_name_template,
             google_form_url, visibility, link_field_ids,
             attachments_enabled, attachments_roles,
             created_at, updated_at
@@ -1677,6 +1682,9 @@ export async function updateForm(
     status?: string;
     code?: string;
     doc_folder_id?: string | null;
+    // Configurable document file name (docs/plans/document-naming.md §6.1).
+    // `null` restores the built-in name; absent leaves it unchanged.
+    doc_name_template?: string | null;
     google_form_url?: string | null;
     link_field_ids?: number[] | null;
     attachments_enabled?: boolean;
@@ -1724,6 +1732,13 @@ export async function updateForm(
   const docFolderId = Object.prototype.hasOwnProperty.call(data, "doc_folder_id")
     ? data.doc_folder_id
     : existing.doc_folder_id;
+  // The document name template follows the same null-vs-absent rule: an explicit
+  // `null` restores the built-in name (decision D2), an absent key leaves the
+  // admin's template alone. A blank string is treated as null — clearing the box
+  // and saving is the obvious way to say "back to the default".
+  const docNameTemplate = Object.prototype.hasOwnProperty.call(data, "doc_name_template")
+    ? data.doc_name_template?.trim() || null
+    : existing.doc_name_template;
   // Same null-vs-absent handling for the Google Form URL.
   const googleFormUrl = Object.prototype.hasOwnProperty.call(data, "google_form_url")
     ? data.google_form_url
@@ -1755,6 +1770,7 @@ export async function updateForm(
     `UPDATE dbo.forms SET title=@title, description=@description, status=@status,
             pre_archive_status=@preArchiveStatus, code=@code,
             doc_folder_id=@docFolderId, google_form_url=@googleFormUrl,
+            doc_name_template=@docNameTemplate,
             link_field_ids=@linkFieldIds,
             attachments_enabled=@attachmentsEnabled,
             attachments_roles=@attachmentsRoles,
@@ -1767,6 +1783,7 @@ export async function updateForm(
       preArchiveStatus,
       code,
       docFolderId: docFolderId ?? null,
+      docNameTemplate: docNameTemplate ?? null,
       googleFormUrl: googleFormUrl ?? null,
       linkFieldIds: serializeLinkFieldIds(linkFieldIds),
       attachmentsEnabled,
@@ -1903,15 +1920,19 @@ export interface SubmissionRow extends Submission {
   // deliberately keep using `student_name`, which is a "who is this" label for a
   // page header rather than a row identifier.
   link_label: string | null;
-  // 1 when the submission has at least one attachment OR at least one link, 0
-  // when it has neither (docs/plans/staff-attachments.md §3.7). The grid draws a
-  // small marker beside the name for it.
+  // 1 when the submission has at least one GENERATED DOCUMENT, 0 when it has
+  // none (docs/plans/document-naming.md §15). The grid draws a small marker
+  // beside the name for it.
+  //
+  // ★ Changed 2026-11-17: this used to mean "has an attachment or a link". It
+  // now means "a document has been generated", and counts only rows that have
+  // actually produced a file — a `Pending` row is a request, not a document.
   //
   // ★ A driver numeric, so it arrives as a NUMBER on SQL Server and may arrive as
   // a STRING on libSQL. `listSubmissions` normalises it to a real boolean before
   // returning, so every consumer compares a boolean and no caller has to remember
   // which engine it is talking to.
-  has_attachments: boolean;
+  has_document: boolean;
   // The school name the submission's own answers declared — the parent's
   // spelling, recorded at intake (docs/plans/school-name-reconciliation.md). NULL
   // when the form has no school question, or on a row written before the column
@@ -1960,6 +1981,27 @@ export interface SubmissionDetail extends SubmissionRow {
   parentFields: FormField[];
   // Generated Google documents for this submission (detail-card audit line).
   documents: ListDocumentRow[];
+  // Test Assigned (docs/plans/test-assigned.md §6). One row per (Course Title,
+  // Assigned) pair. Empty for a parent viewer, and empty when the Settings switch
+  // is off — the rows are KEPT, just not shown (decision D8).
+  test_assignments: TestAssignment[];
+  // Whether the Test Assigned feature is switched on in Settings. The card renders
+  // from this server verdict rather than re-reading the setting in the browser.
+  test_assignments_enabled: boolean;
+  // (`documents_link`). The Generate Document panel renders from THIS verdict
+  // rather than re-deriving the rule in the client — it is the same setting the
+  // /api/documents routes enforce (docs/plans/google-doc.md §16.6).
+  documents_enabled: boolean;
+  // Where this submission's documents are saved, for the Generate Document
+  // card's "Saved to:" line (docs/plans/document-naming.md §4.2a). Resolved from
+  // the FORM's folder plus this submission's school, i.e. what a newly generated
+  // document will use. Null when no folder is configured or for a parent.
+  document_folder_path: string | null;
+  // The viewer's own capabilities (docs/plans/google-doc.md §17): which of
+  // `view` / `generate` / `overwrite` the `documents_link` setting grants their
+  // role. The card draws its controls from this, so a View-only role never sees a
+  // button the server would refuse.
+  document_capabilities: ("view" | "generate" | "overwrite")[];
   // Files staff attached to this submission (docs/plans/staff-attachments.md).
   // Empty for a parent viewer — the bytes live in Drive and are internal.
   attachments: SubmissionAttachment[];
@@ -2162,7 +2204,7 @@ export async function listSubmissions(
   // expected to see is missing", never "an archived row is on screen".
   clauses.unshift(params.archived ? archivedOnly("s") : notArchived("s"));
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-  const rows = await execute<SubmissionRow & { has_attachments: unknown }>(
+  const rows = await execute<SubmissionRow & { has_document: unknown }>(
     `SELECT s.id, s.public_id, s.form_id, s.school_id, s.organization_id, s.status,
             s.submission_seq, s.submitted_at, s.updated_at,
             s.school_year,
@@ -2174,7 +2216,7 @@ export async function listSubmissions(
             COALESCE(${dialect().submissionSchoolNameSubquery()}, sch.name) AS school_name,
             ${dialect().submissionValueSubquery()} AS student_name,
             ${dialect().submissionLinkLabelSubquery()} AS link_label,
-            ${dialect().submissionHasAttachmentsSubquery()} AS has_attachments
+            ${dialect().submissionHasDocumentSubquery()} AS has_document
      FROM dbo.submissions s
      JOIN dbo.forms f ON f.id = s.form_id
      LEFT JOIN dbo.schools sch ON sch.id = s.school_id
@@ -2184,9 +2226,9 @@ export async function listSubmissions(
      ORDER BY s.submitted_at DESC`,
     p
   );
-  // The marker is a driver numeric (see the note on `has_attachments`), so it is
+  // The marker is a driver numeric (see the note on `has_document`), so it is
   // converted once, here, rather than at every render site.
-  return rows.map((row) => ({ ...row, has_attachments: toFlag(row.has_attachments) }));
+  return rows.map((row) => ({ ...row, has_document: toFlag(row.has_document) }));
 }
 
 /**
@@ -2303,17 +2345,64 @@ export async function getSubmissionByPublicId(publicId: string, organizationId?:
 // `listDocuments` separately — see db/documents.ts.)
 export async function getSubmissionById(
   id: number
-): Promise<{ id: number; form_id: number; public_id: string; school_id: number | null; organization_id: number } | null> {
+): Promise<{
+  id: number;
+  form_id: number;
+  public_id: string;
+  school_id: number | null;
+  organization_id: number;
+  /** Needed by the document name template's `{Date}` token (decision D3). */
+  submitted_at: Date | null;
+  /** Needed by the document name template's `{Year}` token. */
+  school_year: string | null;
+} | null> {
   const rows = await execute<{
     id: number;
     form_id: number;
     public_id: string;
     school_id: number | null;
     organization_id: number;
+    submitted_at: Date | null;
+    school_year: string | null;
   }>(
-    `SELECT id, form_id, public_id, school_id, organization_id
+    `SELECT id, form_id, public_id, school_id, organization_id, submitted_at, school_year
      FROM dbo.submissions WHERE id = @id`,
     { id }
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * The most recent submission of a form, for the document-name preview
+ * (docs/plans/document-naming.md §5.4). Returns null when the form has no
+ * submissions yet — the preview then uses placeholder text rather than showing
+ * nothing.
+ *
+ * Deliberately unfiltered by archive state: a preview is a naming exercise, and
+ * an archived submission is still a perfectly good sample of what the form's
+ * answers look like.
+ */
+export async function getLatestSubmissionForForm(formId: number): Promise<{
+  id: number;
+  public_id: string;
+  school_id: number | null;
+  submitted_at: Date | null;
+  school_year: string | null;
+} | null> {
+  const rows = await execute<{
+    id: number;
+    public_id: string;
+    school_id: number | null;
+    submitted_at: Date | null;
+    school_year: string | null;
+  }>(
+    dialect().selectFirstRow({
+      select: "id, public_id, school_id, submitted_at, school_year",
+      from: "dbo.submissions",
+      where: "WHERE form_id = @formId",
+      orderBy: "submitted_at DESC, id DESC",
+    }),
+    { formId }
   );
   return rows[0] ?? null;
 }
@@ -2410,6 +2499,51 @@ export async function getSubmissionDetail(
   // member without access) never receives out-of-view answers.
   const visibleValues = values.filter((v) => visibleFieldIds.has(v.field_id));
   const documents = await listDocumentsBySubmission(submission.id);
+  // Legacy rows predate the folder/name columns (docs/plans/document-naming.md
+  // §4.4). Their NAME is still knowable — Drive holds the file — so fill it in
+  // once, from the source of truth, rather than showing a blank. The folder is
+  // NOT recovered: the form's folder may have changed since, so a recomputed
+  // path could name a folder the file is not in, and a wrong path is worse than
+  // none. Best-effort throughout: a Drive failure must never blank the page.
+  if (viewer !== "parent") {
+    for (const doc of documents) {
+      if (doc.file_name || !doc.document_id) continue;
+      const name = await getDriveFileName(doc.document_id).catch(() => null);
+      if (!name) continue;
+      await recordDocumentPlacement(doc.id, { fileName: name, folderPath: null }).catch(
+        () => undefined
+      );
+      doc.file_name = name;
+    }
+  }
+  // The Documents feature's Settings switch, resolved server-side so the
+  // Generate Document panel renders from one verdict. A parent never sees it.
+  const documentsLink = viewer === "parent" ? null : await getSetting("documents_link");
+  const documentsEnabled = viewer === "parent" ? false : documentsEnabledFor(documentsLink, viewer);
+  const documentCapabilities =
+    viewer === "parent" ? [] : documentCapabilitiesFor(documentsLink, viewer);
+  // Test Assigned (docs/plans/test-assigned.md §6). The switch is resolved here
+  // so the card renders from one server verdict; the rows are only read when the
+  // feature is on AND the viewer may see staff-only material. Turning the switch
+  // off hides the rows without deleting them (decision D8).
+  const testAssignmentsEnabled =
+    viewer !== "parent" &&
+    (await getSetting(TEST_ASSIGNED_ENABLED_KEY))?.trim().toLowerCase() === "true";
+  const testAssignments =
+    testAssignmentsEnabled && viewer !== "parent"
+      ? await listTestAssignments(submission.id)
+      : [];
+  const form = await getForm(submission.form_id);
+  // Where a document generated NOW would land (docs/plans/document-naming.md
+  // §4.2a): the form's folder (or the global default) plus this submission's
+  // school. Best-effort — a Drive hiccup must not blank the submission page, so
+  // the line simply does not render.
+  const documentFolderPath =
+    viewer === "parent" || !documentsEnabled
+      ? null
+      : await resolveDocumentFolderPath(form?.doc_folder_id ?? null, submission.school_id).catch(
+          () => null
+        );
   // Staff Attachments (docs/plans/staff-attachments.md). A parent never
   // receives them — the files are internal working material and the bytes live
   // in the organization's Drive.
@@ -2418,7 +2552,6 @@ export async function getSubmissionDetail(
   // single server verdict rather than re-deriving the rule in the client. The
   // folder's reachability is a live Drive call; it is only made when the viewer
   // could actually use the card, so a parent or an ungranted role costs nothing.
-  const form = await getForm(submission.form_id);
   const attachments = viewer === "parent" ? [] : await listAttachmentsBySubmission(submission.id);
   // Links are the same class of staff-only material as attachments, so the same
   // viewer rule applies: a parent never receives them.
@@ -2447,6 +2580,11 @@ export async function getSubmissionDetail(
     staffOnlyFields,
     parentFields,
     documents,
+    documents_enabled: documentsEnabled,
+    document_capabilities: documentCapabilities,
+    document_folder_path: documentFolderPath,
+    test_assignments: testAssignments,
+    test_assignments_enabled: testAssignmentsEnabled,
     attachments,
     links,
     attachments_enabled: attachmentsEnabled,
@@ -2907,7 +3045,7 @@ export async function restoreSubmission(id: number): Promise<boolean> {
 // genuinely means "nothing was deleted". Without the rollback, that same race
 // would leave a restored submission standing with its answers and document rows
 // gone, which is the half-deletion this ordering exists to make impossible.
-const SUBMISSION_CHILD_TABLES = ["submission_values", "submission_adhoc_fields", "documents", "submission_attachments", "submission_links"] as const;
+const SUBMISSION_CHILD_TABLES = ["submission_values", "submission_adhoc_fields", "documents", "submission_attachments", "submission_links", "test_assignments"] as const;
 
 /** Internal signal: the parent delete matched nothing, so unwind the children. */
 const NOT_ARCHIVED = new Error("submission is not archived");

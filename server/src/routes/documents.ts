@@ -1,10 +1,24 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { requireAuth, requireRoles, verifyAccessToken, scopedSchoolId } from "../auth.js";
 import type { FormViewer } from "../access/formAccess.js";
-import { listDocuments, getDocumentById, listDocumentsBySubmission } from "../db/documents.js";
+import {
+  listDocuments,
+  getDocumentById,
+  createDocument,
+  updateDocumentInputs,
+  deleteDocumentRow,
+  deleteDocumentRowForced,
+} from "../db/documents.js";
 import { generateDocument, regenerateDocument, getDocumentPdf } from "../google/docs.js";
-import { getSetting } from "../db/queries.js";
-import { documentsEnabledFor } from "./settings.js";
+import { trashDriveFile } from "../google/drive-upload.js";
+import { getSetting, getSubmissionById } from "../db/queries.js";
+import { createDocumentSchema, updateDocumentSchema } from "../schemas.js";
+import { canGenerateDocument } from "../db/schema.js";
+import {
+  documentsEnabledFor,
+  canGenerateDocuments,
+  canOverwriteDocuments,
+} from "../settings-roles.js";
 
 export const documentsRouter = Router();
 
@@ -22,6 +36,32 @@ export async function documentsEnabled(req: Request, res: Response, next: NextFu
   } catch (err) {
     next(err);
   }
+}
+
+// Gate ONE capability (docs/plans/google-doc.md §17). `documentsEnabled` only
+// asks "may this role see Documents at all" (View); the write paths ask for the
+// specific capability they perform, so a View-only role (School Contact,
+// Reviewer) cannot add, edit, delete or generate a row.
+export function requireDocumentCapability(
+  capability: "generate" | "overwrite",
+  message: string
+) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const raw = await getSetting("documents_link");
+      const allowed =
+        capability === "generate"
+          ? canGenerateDocuments(raw, req.user!.role)
+          : canOverwriteDocuments(raw, req.user!.role);
+      if (!allowed) {
+        res.status(403).json({ error: message });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
 }
 
 // Every document query is bounded by the caller's organization; a school-scoped
@@ -62,12 +102,219 @@ documentsRouter.get("/", requireAuth, requireRoles("staff", "cdm_contact", "admi
 });
 
 // -----------------------------------------------------------------------------
+// STAFF: POST /api/documents — create a row in the Generate Document panel.
+// One row = one pending document, carrying the Course Title staff typed and the
+// Status they picked (docs/plans/google-doc.md §16.6). The row starts Pending and
+// generates nothing yet: generation is a separate, explicit, one-shot action on
+// that row.
+//
+// Ownership is checked against the submission the row is being attached to, using
+// the same scope as the list, so a row can only be created on a submission the
+// caller can already open.
+// -----------------------------------------------------------------------------
+documentsRouter.post("/", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("generate", "Your role cannot add documents"), async (req, res, next) => {
+  try {
+    const parsed = createDocumentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Validation failed", details: parsed.error.flatten() });
+      return;
+    }
+    const submission = await getSubmissionById(parsed.data.submission_id);
+    if (!submission) {
+      res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+    // Re-use the by-id scope rule (org, plus the school for a school-scoped role).
+    const scope = documentScope(req.user!);
+    if (scope.organizationId !== null && submission.organization_id !== scope.organizationId) {
+      res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+    if (scope.schoolId !== undefined && submission.school_id !== scope.schoolId) {
+      res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+
+    const row = await createDocument(
+      submission.id,
+      req.user!.id,
+      parsed.data.course_title,
+      parsed.data.report_status
+    );
+    res.status(201).json(row);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// STAFF: PUT /api/documents/:id — edit a row that has NOT been generated.
+// The freeze is enforced in SQL (`status = 'Pending' AND document_id IS NULL`),
+// not by a read-then-write here, so a row being generated concurrently cannot
+// have its inputs rewritten underneath the Google job. A row that has been used
+// answers 409: it is the record of a document that exists, and an admin
+// regenerates rather than rewrites it.
+// -----------------------------------------------------------------------------
+documentsRouter.put("/:id", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("generate", "Your role cannot edit documents"), async (req, res, next) => {
+  try {
+    const dbId = Number(req.params.id);
+    if (!Number.isInteger(dbId) || dbId <= 0) {
+      res.status(400).json({ error: "Invalid document id" });
+      return;
+    }
+    const parsed = updateDocumentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Validation failed", details: parsed.error.flatten() });
+      return;
+    }
+    const doc = await getDocumentById(dbId, documentScope(req.user!));
+    if (!doc) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    const updated = await updateDocumentInputs(dbId, parsed.data.course_title, parsed.data.report_status);
+    if (!updated) {
+      res.status(409).json({
+        error: "This document has already been generated and can no longer be edited.",
+      });
+      return;
+    }
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// STAFF: DELETE /api/documents/:id — remove a row that has NOT been generated.
+// The edit drawer's Delete. Same freeze as PUT: a row that has produced a
+// document is the record of a file in Drive, so it answers 409 rather than
+// orphaning the file.
+// -----------------------------------------------------------------------------
+documentsRouter.delete("/:id", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("generate", "Your role cannot delete documents"), async (req, res, next) => {
+  try {
+    const dbId = Number(req.params.id);
+    if (!Number.isInteger(dbId) || dbId <= 0) {
+      res.status(400).json({ error: "Invalid document id" });
+      return;
+    }
+    const doc = await getDocumentById(dbId, documentScope(req.user!));
+    if (!doc) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    const removed = await deleteDocumentRow(dbId);
+    if (!removed) {
+      res.status(409).json({
+        error: "This document has already been generated and can no longer be deleted.",
+      });
+      return;
+    }
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// ADMIN: POST /api/documents/:id/remove — take a GENERATED row off the list and
+// trash its Drive file (docs/plans/document-naming.md §13).
+//
+// ★ Admin-only, and separate from DELETE /:id on purpose. That route removes a
+// row staff have not generated yet (nothing to lose). This one destroys a record
+// of work that exists, so it takes the Overwrite capability — the same grant that
+// already means "may replace someone's document".
+//
+// ★ The file is TRASHED, not deleted: recoverable in Drive for 30 days. The row
+// is removed only after the trash succeeds, so a Drive failure leaves the row
+// (and its pointer) intact rather than orphaning the file.
+// -----------------------------------------------------------------------------
+documentsRouter.post("/:id/remove", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("overwrite", "Your role cannot remove a generated document"), async (req, res, next) => {
+  try {
+    const dbId = Number(req.params.id);
+    if (!Number.isInteger(dbId) || dbId <= 0) {
+      res.status(400).json({ error: "Invalid document id" });
+      return;
+    }
+    const doc = await getDocumentById(dbId, documentScope(req.user!));
+    if (!doc) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+
+    // Trash first. A file that cannot be trashed is reported, and the row stays —
+    // keeping the pointer is the lesser evil than leaving an orphan.
+    if (doc.document_id) {
+      const trashed = await trashDriveFile(doc.document_id);
+      if (!trashed) {
+        res.status(502).json({
+          error:
+            "The Google Doc could not be moved to the trash, so the row was kept. Try again.",
+        });
+        return;
+      }
+    }
+
+    const removed = await deleteDocumentRowForced(dbId);
+    if (!removed) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// STAFF: POST /api/documents/:id/generate — generate THIS row's document.
+//
+// ★ One-shot (docs/plans/google-doc.md §16.2 R11): a staff member may generate a
+// row once. After that the row is used up and only an admin may generate it again
+// — the override lives on `retry` / `regenerate`, so this route answers 403 for a
+// non-admin rather than quietly doing the same thing under a different name.
+//
+// Fire-and-forget: the row is returned as Pending and the client's poll advances
+// it to Completed/Failed.
+// -----------------------------------------------------------------------------
+documentsRouter.post("/:id/generate", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("generate", "Your role cannot generate documents"), async (req, res, next) => {
+  try {
+    const dbId = Number(req.params.id);
+    if (!Number.isInteger(dbId) || dbId <= 0) {
+      res.status(400).json({ error: "Invalid document id" });
+      return;
+    }
+    const doc = await getDocumentById(dbId, documentScope(req.user!));
+    if (!doc) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    if (!canGenerateDocument(doc, req.user!.role, await getSetting("documents_link"))) {
+      res.status(403).json({
+        error:
+          "This document has already been generated. Ask an administrator to regenerate it.",
+      });
+      return;
+    }
+
+    void generateDocument(dbId).catch(() => undefined);    const refreshed = await getDocumentById(dbId, documentScope(req.user!));
+    res.json(refreshed ?? doc);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
 // STAFF: POST /api/documents/:id/retry — re-attempt a Failed (or Pending) doc.
 // Sets the row back to Pending and runs the Google generator in the background
 // (fire-and-forget, the retry responds immediately). Ownership scoped like the
 // list: admin and staff → their organization, School Contact → their school.
+//
+// ★ ADMIN ONLY: this is the override for a used-up row (R11). A staff member who
+// could press Retry would have a second generation path that bypasses the
+// one-shot rule.
 // -----------------------------------------------------------------------------
-documentsRouter.post("/:id/retry", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, async (req, res, next) => {
+documentsRouter.post("/:id/retry", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("overwrite", "Your role cannot overwrite a generated document"), async (req, res, next) => {
   try {
     const dbId = Number(req.params.id);
     if (!Number.isInteger(dbId) || dbId <= 0) {
@@ -87,8 +334,8 @@ documentsRouter.post("/:id/retry", requireAuth, requireRoles("staff", "cdm_conta
       return;
     }
 
-    // Fire-and-forget; don't block the 200. Reuses idempotent generateDocument.
-    void generateDocument(doc.submission_id, req.user!.id).catch(() => undefined);
+    // Fire-and-forget; don't block the 200.
+    void generateDocument(dbId).catch(() => undefined);
 
     // Return the row as it stands (now Pending once the generator resets it).
     const refreshed = await getDocumentById(dbId, documentScope(req.user!));
@@ -100,15 +347,14 @@ documentsRouter.post("/:id/retry", requireAuth, requireRoles("staff", "cdm_conta
 
 // -----------------------------------------------------------------------------
 // STAFF: POST /api/documents/:id/regenerate — force a fresh document from the
-// submission's CURRENT values. Unlike retry, this is allowed even for a
-// Completed doc and even if none exists yet: it creates a brand-new Google Doc
-// (copying the template again) using whatever the submission answer values are
-// now. This lets a staff member correct a mistake on the submission and
-// regenerate a corrected document. Ownership scoped like the list. Creates a
-// fresh Pending row synchronously and returns it; the Google work runs in the
-// background.
+// row's CURRENT inputs, replacing the one it already produced. Unlike retry this
+// is allowed for a Completed doc: it copies the template again and repoints the
+// row at the new file.
+//
+// ★ ADMIN ONLY: this is the explicit override for a row staff have already
+// generated (R11). Ownership scoped like the list.
 // -----------------------------------------------------------------------------
-documentsRouter.post("/:id/regenerate", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, async (req, res, next) => {
+documentsRouter.post("/:id/regenerate", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("overwrite", "Your role cannot overwrite a generated document"), async (req, res, next) => {
   try {
     const dbId = Number(req.params.id);
     if (!Number.isInteger(dbId) || dbId <= 0) {
@@ -122,13 +368,8 @@ documentsRouter.post("/:id/regenerate", requireAuth, requireRoles("staff", "cdm_
       return;
     }
 
-    // Create a fresh Pending row synchronously and kick off the background
-    // regeneration from the submission's current values.
-    await regenerateDocument(doc.submission_id, req.user!.id);
-
-    // Return the newest document rows for the submission (the new one is Pending).
-    const rows = await listDocumentsBySubmission(doc.submission_id);
-    res.json(rows[0] ?? doc);
+    const refreshed = await regenerateDocument(dbId);
+    res.json(refreshed ?? doc);
   } catch (err) {
     next(err);
   }
