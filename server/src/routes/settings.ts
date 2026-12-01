@@ -36,6 +36,8 @@ export const MENU_ITEMS_KEY = "menu_items";
 // can read it without importing this router.
 export { TEST_ASSIGNED_ENABLED_KEY } from "../settings-roles.js";
 import { TEST_ASSIGNED_ENABLED_KEY } from "../settings-roles.js";
+import { SITE_THEME_KEY, SITE_THEMES, DEFAULT_SITE_THEME } from "../settings-roles.js";
+export { SITE_THEME_KEY, SITE_THEMES, DEFAULT_SITE_THEME };
 export const BOOLEAN_SETTING_VALUES = new Set(["true", "false"]);
 
 // The menu items that can be toggled from Settings. Kept in sync with the
@@ -61,6 +63,7 @@ export const ALLOWED_SETTING_KEYS = new Set([
   MENU_ITEMS_KEY,
   SLACK_ENABLED_KEY,
   TEST_ASSIGNED_ENABLED_KEY,
+  SITE_THEME_KEY,
 ]);
 
 // Valid login modes. Used both for the env override and to validate a PUT.
@@ -106,6 +109,10 @@ function defaultValue(key: string): string {
     // OFF by default (docs/plans/test-assigned.md §4.1): the feature is opt-in,
     // so shipping it changes nothing until an admin turns it on.
     return "false";
+  }
+  if (key === SITE_THEME_KEY) {
+    // The warm-neutral style (docs/plans/site-themes.md).
+    return DEFAULT_SITE_THEME;
   }
   return "select"; // login_mode
 }
@@ -277,6 +284,12 @@ settingsRouter.put("/:key", requireAuth, requireRoles("admin"), async (req, res,
       res.status(400).json({ error: `Invalid value for ${key}: ${value} (expected "true" or "false")` });
       return;
     }
+    if (key === SITE_THEME_KEY && !(SITE_THEMES as readonly string[]).includes(value.trim().toLowerCase())) {
+      res.status(400).json({
+        error: `Invalid site style: ${value} (expected one of ${SITE_THEMES.join(", ")})`,
+      });
+      return;
+    }
 
     let effective = value.trim();
     if (key === DOCUMENTS_LINK_KEY) {
@@ -409,6 +422,10 @@ settingsRouter.put("/:key", requireAuth, requireRoles("admin"), async (req, res,
     } else if (key === SLACK_ENABLED_KEY || key === TEST_ASSIGNED_ENABLED_KEY) {
       // Store the canonical lower-case "true"/"false" so a reader never has to
       // guess at casing (the value was validated above).
+      effective = value.trim().toLowerCase();
+    } else if (key === SITE_THEME_KEY) {
+      // Same canonicalisation: the style key is stored lower-case so a reader
+      // compares one spelling.
       effective = value.trim().toLowerCase();
     }
 

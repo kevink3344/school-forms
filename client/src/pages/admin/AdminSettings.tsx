@@ -7,6 +7,8 @@ import { BADGE_CHOICES, badgeClass, roleBadgeFor, roleLabelFor, useRoleCatalog }
 import type { AdminUser, Form, LoginMode, OrganizationWithMembers, ResetPasswordResult, Role, RoleRow, RoleUsageReport, School, SystemMessage, UserAccessRow, WebhookEventSummary } from "../../types";
 import { PageHead } from "../../components/layout";
 import { Toggle } from "../../components/Toggle";
+import { SiteThemePicker } from "../../components/SiteThemePicker";
+import { applySiteTheme, parseSiteTheme, DEFAULT_SITE_THEME, type SiteTheme } from "../../lib/siteTheme";
 import { refreshSystemMessages } from "../../components/SystemMessageBar";
 import { Toast } from "../../components/Toast";
 import { useAuth } from "../../context/AuthContext";
@@ -457,6 +459,10 @@ export default function AdminSettings() {
   // the stored value is exactly "true" — the feature is opt-in.
   const [testAssignedEnabled, setTestAssignedEnabled] = useState(false);
   const [testAssignedBusy, setTestAssignedBusy] = useState(false);
+  // Site style (docs/plans/site-themes.md). The stored key; the picker shows which
+  // card is "In use" from this.
+  const [siteTheme, setSiteTheme] = useState<SiteTheme>(DEFAULT_SITE_THEME);
+  const [siteThemeBusy, setSiteThemeBusy] = useState(false);
   // Staff Attachments — the GLOBAL default for which roles may use a form's
   // Attachments card (docs/plans/staff-attachments.md §7). Same contract and
   // same three states as the old Documents role list: `null` = unrestricted, `[]` = nobody.
@@ -553,7 +559,7 @@ export default function AdminSettings() {
     // Load the Login Mode + maintenance settings (separate try so a settings
     // failure never blocks the users/orgs panels).
     try {
-      const [mode, info, msg, docs, menu, slack, attach, testAssigned] = await Promise.all([
+      const [mode, info, msg, docs, menu, slack, attach, testAssigned, theme] = await Promise.all([
         api.getPublicSetting("login_mode"),
         api.getInfo(),
         api.getPublicSetting("maintenance_message"),
@@ -562,6 +568,7 @@ export default function AdminSettings() {
         api.getPublicSetting("slack_notifications_enabled"),
         api.getPublicSetting("attachments_roles"),
         api.getPublicSetting("test_assigned_enabled"),
+        api.getPublicSetting("site_theme"),
       ]);
       setLoginMode((mode.value as LoginMode) || "select");
       setLoginModeOverride(info.loginModeOverride);
@@ -575,6 +582,7 @@ export default function AdminSettings() {
       // Default OFF when unset/blank, mirroring the server's default: the feature
       // is opt-in, so an installation that has never written this key shows off.
       setTestAssignedEnabled(testAssigned.value.trim().toLowerCase() === "true");
+      setSiteTheme(parseSiteTheme(theme.value));
     } catch {
       // keep defaults
     }
@@ -1024,6 +1032,27 @@ export default function AdminSettings() {
       setError(err instanceof ApiError ? err.message : "Could not update Test Assigned");
     } finally {
       setTestAssignedBusy(false);
+    }
+  };
+
+  // Apply a site style (docs/plans/site-themes.md §5). Optimistic with rollback:
+  // the whole page re-tokens the moment `applySiteTheme` runs, so waiting for the
+  // round trip would show the old style for a beat after the click.
+  const applyTheme = async (theme: SiteTheme) => {
+    setError("");
+    setSiteThemeBusy(true);
+    const prev = siteTheme;
+    setSiteTheme(theme);
+    applySiteTheme(theme);
+    try {
+      await api.updateSetting("site_theme", theme);
+      setMessage(`Site style set to ${theme === "wcpss" ? "Wake County Public Schools" : "Default"}.`);
+    } catch (err) {
+      setSiteTheme(prev);
+      applySiteTheme(prev);
+      setError(err instanceof ApiError ? err.message : "Could not change the site style");
+    } finally {
+      setSiteThemeBusy(false);
     }
   };
 
@@ -1856,6 +1885,20 @@ export default function AdminSettings() {
               Save Maintenance Message
             </button>
           </div>
+      </CollapsibleSection>
+
+      {/* Site style panel (docs/plans/site-themes.md §5) — a global choice, so it
+          sits at the top of the appearance-related panels. */}
+      <CollapsibleSection
+        title="Site Style"
+        subtitle="Choose how School Forms looks for everyone"
+      >
+        <p style={{ fontSize: "0.8125rem", color: "var(--text-muted)", margin: "0 0 14px" }}>
+          The style applies to every user and every page. Each card previews the real colours and
+          type — the preview is drawn from the same style tokens the app uses, so it updates as
+          soon as you apply it.
+        </p>
+        <SiteThemePicker active={siteTheme} busy={siteThemeBusy} onApply={(t) => void applyTheme(t)} />
       </CollapsibleSection>
 
       {/* Test Assigned panel (docs/plans/test-assigned.md §4.1) — the feature

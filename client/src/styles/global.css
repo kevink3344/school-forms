@@ -1,12 +1,89 @@
-/* ===== Design tokens (WCPSS design system — from wcpss.net) =====
-   Palette: navy #165788 (primary), orange #df6d1c (accent).
-   Type: Open Sans (body/headings), Roboto Mono (numbers/codes).
-   Shape: 4px control radius (matches wcpss.net's crisp corners). */
-:root {
+﻿/* ===== Design tokens — TWO site styles (docs/plans/site-themes.md) =====
+   The whole app reads these tokens (451 references, 38 names), so a style is a
+   token re-map and nothing else. `data-theme` on <html> selects one:
+     (none) / "default"  → warm neutrals, deep green accent
+     "wcpss"             → navy #165788 + orange #df6d1c (wcpss.net)
+
+   ★ The WCPSS palette used to be the DEFAULT here. It is now the ALTERNATE,
+   because the brief asks for a warm-neutral "Default" as the original look and
+   the Wake County style as the option. The navy values moved, unchanged, into
+   the `[data-theme="wcpss"]` block below. */
+:root,
+/* ★ The selector list is not decoration. A nested element carrying
+   `data-theme="default"` — the style picker's preview card — must get these
+   tokens too; with `:root` alone it inherited `wcpss` from <html> and previewed
+   the wrong palette. */
+[data-theme="default"] {
   --font: "Open Sans", "Segoe UI", sans-serif;
   --font-mono: "Roboto Mono", "Courier New", monospace;
 
-  /* Brand / color */
+  /* Brand / color — warm neutrals (the "Default" style) */
+  --accent: #2f5d50;
+  --accent-strong: #244a40;
+  --button-bg: #2f5d50;
+  --button-text: #ffffff;
+  --header-bg: #f6f3ec;
+  --menu-bg: #efeae0;
+  --text: #2b2b2b;
+  --text-muted: #7a746b;
+  --app-bg: #faf8f4;
+  --card-bg: #ffffff;
+  --panel-bg: #f6f3ec;
+  --border: #e3ddd2;
+  --input-bg: #ffffff;
+
+  /* Accents + tints */
+  --wcpss-orange: #b7793f;
+  --wcpss-orange-strong: #96602f;
+  --tint: #f1efe8;
+  --tint-line: #e0dacd;
+  --orange-tint: #f8f1e6;
+  --orange-tint-line: #e8d9c2;
+  --vacant-bg: #f8f1e6;
+  --vacant-fg: #8a5a2b;
+  --filled-bg: #eef1ea;
+  --filled-fg: #3d5c4f;
+  --line-soft: #efece5;
+
+  /* Staff-only grid columns. These columns used to carry a "Staff" badge in their
+     header, which cost a column's worth of width in a grid where width is the
+     scarce resource and repeated the same word once per column. A pastel wash
+     marks the whole column instead. Deliberately yellow rather than the orange
+     tints above: those read as attention states (a warning, a pending item),
+     where this only says "not for parents". */
+  --staff-tint: #fdf9e6;
+  --staff-tint-hover: #faf0c6;
+  --staff-tint-line: #ecdfab;
+
+  /* Shape */
+  --radius: 8px;
+  --radius-sm: 4px;
+  --shadow-card: 0 2px 8px rgba(60, 52, 40, 0.08);
+  --shadow-2: 0 8px 20px rgba(60, 52, 40, 0.12);
+
+  /* Single height for every action button and form control, so a toolbar, a page
+     header and a form all read at one size across screens. */
+  --control-h: 36px;
+
+  /* Layout. Single source of truth for the banner height so the off-canvas
+     sidebar and its backdrop can start below it and leave the hamburger
+     clickable while the drawer is open. Overridden at the mobile breakpoint. */
+  --banner-h: 64px;
+
+  /* The default card-header wash. A token rather than a literal because the two
+     styles want different values and `.card-head` is used on every screen. */
+  --card-head-bg: #f6f3ec;
+
+  /* A disabled primary button keeps the accent's character but loses its
+     emphasis. A token so the warm-neutral style does not show a NAVY disabled
+     button, which is the tell-tale of a half-themed screen. */
+  --button-disabled-bg: #b9c8bf;
+}
+
+/* ===== The "Wake County Public Schools" style (docs/plans/site-themes.md) =====
+   Navy #165788 (primary), orange #df6d1c (accent), 4px control radius — the
+   values this app shipped with before the style became selectable. */
+[data-theme="wcpss"] {
   --accent: #165788;
   --accent-strong: #10405f;
   --button-bg: #165788;
@@ -21,7 +98,6 @@
   --border: #dde3ea;
   --input-bg: #ffffff;
 
-  /* WCPSS accents + tints */
   --wcpss-orange: #df6d1c;
   --wcpss-orange-strong: #b8530d;
   --tint: #f2f7fb;
@@ -34,30 +110,13 @@
   --filled-fg: #124a72;
   --line-soft: #eef1f5;
 
-  /* Staff-only grid columns. These columns used to carry a "Staff" badge in their
-     header, which cost a column's worth of width in a grid where width is the
-     scarce resource and repeated the same word once per column. A pastel wash
-     marks the whole column instead. Deliberately yellow rather than the orange
-     tints above: those read as attention states (a warning, a pending item),
-     where this only says "not for parents". */
-  --staff-tint: #fdf9e6;
-  --staff-tint-hover: #faf0c6;
-  --staff-tint-line: #ecdfab;
-
-  /* Shape */
-  --radius: 4px;
-  --radius-sm: 2px;
+  --radius: 2px;
+  --radius-sm: 1px;
   --shadow-card: 0 4px 14px rgba(22, 87, 136, 0.14);
   --shadow-2: 0 10px 24px rgba(16, 64, 95, 0.18);
 
-  /* Single height for every action button and form control, so a toolbar, a page
-     header and a form all read at one size across screens. */
-  --control-h: 36px;
-
-  /* Layout. Single source of truth for the banner height so the off-canvas
-     sidebar and its backdrop can start below it and leave the hamburger
-     clickable while the drawer is open. Overridden at the mobile breakpoint. */
-  --banner-h: 64px;
+  --card-head-bg: #f1f3f5;
+  --button-disabled-bg: #a9c1d4;
 }
 
 * { box-sizing: border-box; }
@@ -301,7 +360,7 @@ p { margin: 0; }
   transition: background-color .13s ease, border-color .13s ease;
 }
 .primary-button:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
-.primary-button:disabled { background: #a9c1d4; border-color: #a9c1d4; cursor: not-allowed; }
+.primary-button:disabled { background: var(--button-disabled-bg); border-color: var(--button-disabled-bg); cursor: not-allowed; }
 .secondary-button {
   border: 1px solid var(--accent); background: var(--card-bg); color: var(--accent); text-transform: uppercase;
   letter-spacing: 0.08em; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px;
@@ -333,6 +392,10 @@ p { margin: 0; }
 .badge-button.danger:hover:not(:disabled) {
   background: var(--danger-tint, #fdeef0); border-color: var(--danger, #b93040); color: var(--danger, #b93040);
 }
+/* Icon-only row action (the Forms list Delete). Square, so a column of them
+   lines up and costs ~30px instead of the ~70px the word took — that space goes
+   to the Title column. The accessible name lives in aria-label. */
+.badge-button.icon-only { padding: 0; width: 26px; height: 26px; justify-content: center; gap: 0; }
 /* ===== Generate Document panel (docs/plans/google-doc.md §16.8) =====
    A real table rather than divs: the columns are labelled (Course Title / Status
    / Generate) and a screen reader needs the header association to tell one row's
@@ -575,7 +638,7 @@ input.edit-input {
 .card { border: 1px solid var(--border); background: var(--card-bg); border-radius: var(--radius); }
 .card-head {
   display: flex; align-items: center; gap: 12px; padding: 16px 20px;
-  border-bottom: 1px solid var(--border); background: #f1f3f5;
+  border-bottom: 1px solid var(--border); background: var(--card-head-bg);
 }
 .card-head h3 { margin: 0; font-size: 0.9375rem; font-weight: 700; color: var(--text); }
 .card-head .sub { font-size: 0.75rem; color: var(--text-muted); margin: 0; }
@@ -1244,19 +1307,43 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
 
 .muted-note { font-size: 0.75rem; color: var(--text-muted); margin-left: auto; }
 
-/* ===== Staff queue: table/card toggle ===== */
-.view-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+/* ===== Segmented control (Access Requests tabs) =====
+   The active segment is a filled chip floating inside the outlined track, so the
+   track needs padding and the segments need a gap — no dividers between them. */
+.view-toggle {
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+  border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px);
+  background: var(--card-bg);
+}
 .view-toggle button {
-  background: var(--card-bg); color: var(--text); border: none; padding: 8px 12px; font-size: 0.75rem;
+  background: transparent; color: var(--text-muted); border: none; border-radius: var(--radius);
+  padding: 7px 14px; font-size: 0.75rem;
   font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; cursor: pointer;
   display: inline-flex; align-items: center; gap: 6px;
+  transition: background 120ms ease, color 120ms ease;
 }
-.view-toggle button + button { border-left: 1px solid var(--border); }
 .view-toggle button.active { background: var(--accent); color: #fff; }
 .view-toggle button:hover:not(.active) { background: var(--tint); color: var(--accent-strong); }
+.view-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .link-name { color: var(--accent); font-weight: 600; cursor: pointer; text-decoration: none; }
 .link-name:hover { text-decoration: underline; }
+
+/* Forms list: keep the title on one line. The row's Actions buttons set a floor on
+   that column's width, and every pixel they give back lands here — but a long form
+   name still has to give something up rather than wrap, so it ellipsizes and the
+   full name is on the link's `title`. `min-width: 0` on the wrapper is what lets a
+   flex child shrink below its content width.
+
+   Scoped to the table layout: below the card breakpoint the row is a stacked
+   column, where there is no neighbouring column to steal from and a nowrap title
+   would just overflow the card. */
+@media (min-width: 901px) {
+  .form-title-cell { display: flex; align-items: center; min-width: 0; }
+  .form-title-cell .link-name {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+}
 
 /* Card queue (matches staff-screen.html) */
 .queue-list { display: flex; flex-direction: column; gap: 12px; }
@@ -2018,3 +2105,46 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
   .brand-stat .stat-label { margin-top: 0; }
 }
 
+
+/* ===== Site style picker (docs/plans/site-themes.md §5) =====
+   The preview inside each card is built from the SAME custom properties the app
+   uses, scoped by `data-theme` on the card — so it is live, not a screenshot.
+   Tokens are inherited from <html> except where the card overrides them. */
+.theme-picker {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+}
+@media (max-width: 720px) { .theme-picker { grid-template-columns: 1fr; } }
+
+.theme-card {
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg);
+  padding: 14px; display: flex; flex-direction: column; gap: 10px;
+}
+.theme-card--active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+
+/* The mini-preview. It reads the card's tokens, so it re-colours with the style. */
+.theme-preview {
+  border-radius: calc(var(--radius) - 2px); padding: 14px 16px;
+  background: var(--card-bg); border: 1px solid var(--border);
+}
+.theme-preview-brand {
+  font-size: 1.5rem; font-weight: 700; color: var(--accent); line-height: 1.1;
+}
+.theme-preview-line { font-size: 0.8125rem; color: var(--text); margin-top: 6px; }
+.theme-preview-mono {
+  font-family: var(--font-mono); font-size: 0.8125rem; color: var(--wcpss-orange); margin-top: 2px;
+}
+
+.theme-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.theme-card-name { font-size: 0.9375rem; font-weight: 700; color: var(--text); }
+.theme-chip {
+  font-size: 0.625rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  padding: 2px 7px; border-radius: 999px; background: var(--panel-bg); color: var(--text-muted);
+  border: 1px solid var(--border); line-height: 1.5;
+}
+.theme-chip--solid { background: var(--tint); color: var(--accent); border-color: var(--tint-line); }
+.theme-card-blurb { font-size: 0.8125rem; color: var(--text-muted); line-height: 1.45; margin: 0; }
+.theme-swatches { display: flex; gap: 6px; }
+.theme-swatch {
+  width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border); display: inline-block;
+}
+.theme-apply { align-self: flex-start; margin-top: 2px; }

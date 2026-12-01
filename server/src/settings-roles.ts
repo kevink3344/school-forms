@@ -45,6 +45,32 @@
 // -----------------------------------------------------------------------------
 export const TEST_ASSIGNED_ENABLED_KEY = "test_assigned_enabled";
 
+// -----------------------------------------------------------------------------
+// Site style (docs/plans/site-themes.md).
+//
+// Two selectable looks, chosen globally by an admin in Settings. The value is a
+// style KEY, not a stylesheet path: the client owns the stylesheet, and a stored
+// path would let a bad row point the whole site at an arbitrary URL.
+//
+// Lives here rather than in routes/settings.ts for the same reason as the keys
+// above — db/queries.ts reads it and must not import the router.
+// -----------------------------------------------------------------------------
+export const SITE_THEME_KEY = "site_theme";
+
+export const SITE_THEMES = ["default", "wcpss"] as const;
+export type SiteTheme = (typeof SITE_THEMES)[number];
+
+/** The style an installation gets when nothing has been chosen. */
+export const DEFAULT_SITE_THEME: SiteTheme = "default";
+
+/** Parse a stored site_theme value. Anything unrecognised falls back to the default. */
+export function parseSiteTheme(raw: string | null | undefined): SiteTheme {
+  const value = raw?.trim().toLowerCase();
+  return (SITE_THEMES as readonly string[]).includes(value ?? "")
+    ? (value as SiteTheme)
+    : DEFAULT_SITE_THEME;
+}
+
 export const DOCUMENT_CAPABILITIES = ["view", "generate", "overwrite"] as const;export type DocumentCapability = (typeof DOCUMENT_CAPABILITIES)[number];
 
 export type DocumentRoleCaps = Record<string, DocumentCapability[]>;

@@ -5,6 +5,15 @@ import App from "./App";
 import { AuthProvider } from "./context/AuthContext";
 import { AccessRequestsProvider } from "./context/AccessRequestsContext";
 import "./styles/global.css";
+import { applySiteTheme, cachedSiteTheme, loadAndApplySiteTheme } from "./lib/siteTheme";
+
+// Apply the cached style BEFORE the first paint, then correct it from the
+// server. Doing it the other way round shows the default style for a frame and
+// then swaps it, which reads as a flicker on every load
+// (docs/plans/site-themes.md §4).
+const cached = cachedSiteTheme();
+if (cached) applySiteTheme(cached);
+void loadAndApplySiteTheme();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

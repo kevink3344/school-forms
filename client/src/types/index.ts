@@ -218,7 +218,8 @@ export type AppSettingKey =
   | "attachments_roles"
   | "menu_items"
   | "slack_notifications_enabled"
-  | "test_assigned_enabled";
+  | "test_assigned_enabled"
+  | "site_theme";
 
 // A user row for the select-mode login dropdown (no password hash, no school).
 export interface LoginUser {
