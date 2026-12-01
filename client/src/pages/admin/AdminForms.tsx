@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertTriangle, Plus, X } from "lucide-react";
+import { AlertTriangle, Plus, Trash2, X } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import type { Form } from "../../types";
 import { PageHead, FormStatusBadge, FormIdBadge, formStatusBadge } from "../../components/layout";
@@ -279,8 +279,10 @@ export default function AdminForms() {
                 <th>Title</th>
                 <th>Status</th>
                 <th>Submissions</th>
-                <th>Created</th>
-                <th style={{ width: 340 }}>Actions</th>
+                {/* Wide enough for Edit / Publish / Archive / Delete on ONE line:
+                    232px of buttons + the cell's 16px padding each side. At 250px
+                    the trash icon wrapped to a second row and every row grew ~27px. */}
+                <th style={{ width: 270 }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -303,17 +305,21 @@ export default function AdminForms() {
                         tooltip and chip styling are not underlined on hover; it is
                         the number an Apps Script is configured with, not part of
                         the link text. */}
-                    <Link className="link-name" to={`/admin/forms/${f.id}`}>
-                      {f.title}
-                    </Link>
+                    <span className="form-title-cell">
+                      <Link className="link-name" to={`/admin/forms/${f.id}`} title={f.title}>
+                        {f.title}
+                      </Link>
+                    </span>
                   </td>
                   <td data-label="Status">
                     <FormStatusBadge status={f.status} />
                   </td>
                   <td className="cell-mono" data-label="Submissions">{f.submission_count ?? 0}</td>
-                  <td className="cell-mono" data-label="Created">{formatDate(f.created_at)}</td>
                   <td>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    {/* nowrap so the four actions stay on one line. The column is
+                        sized for them, and the card layout below the table
+                        breakpoint lets this row scroll instead of stacking. */}
+                    <div style={{ display: "flex", gap: 8, flexWrap: "nowrap" }}>
                       <button className="badge-button" onClick={() => navigate(`/admin/forms/${f.id}`)}>
                         Edit
                       </button>
@@ -345,18 +351,23 @@ export default function AdminForms() {
                           </button>
                         </>
                       )}
+                      {/* An icon rather than the word "Delete": four word-buttons
+                          forced the Actions column to 340px and squeezed the Title
+                          column until long form names wrapped. The word is still
+                          the accessible name, so screen readers and the tooltip
+                          read exactly what the button does. */}
                       <button
-                        className="badge-button"
+                        className="badge-button danger icon-only"
                         onClick={() => setPending({ kind: "delete", form: f })}
                         disabled={(f.submission_count ?? 0) > 0}
+                        aria-label={`Delete ${f.title}`}
                         title={
                           (f.submission_count ?? 0) > 0
                             ? `In use — ${f.submission_count} submission${f.submission_count === 1 ? "" : "s"}. Use Archive to retire it without losing data.`
                             : "Delete this form permanently"
                         }
-                        style={{ color: (f.submission_count ?? 0) > 0 ? undefined : "var(--danger, #b93040)" }}
                       >
-                        Delete
+                        <Trash2 size={14} aria-hidden="true" />
                       </button>
                     </div>
                   </td>
@@ -446,11 +457,4 @@ export default function AdminForms() {
       )}
     </div>
   );
-}
-
-function formatDate(v: string): string {
-  if (!v) return "—";
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return v;
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
