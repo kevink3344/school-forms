@@ -72,6 +72,19 @@ export function buildSwaggerSpec(req?: Request) {
                 "The client refuses to render the app while this is true; it is cleared by a successful " +
                 "POST /api/auth/change-password.",
             },
+            viewing_as: {
+              type: "object",
+              nullable: true,
+              description:
+                "Non-null only while an administrator is viewing the app as this user " +
+                "(POST /api/auth/view-as). Names the administrator behind the session.",
+              properties: {
+                id: { type: "integer" },
+                display_name: { type: "string" },
+                email: { type: "string" },
+                role: { type: "string" },
+              },
+            },
           },
         },
         // The admin /api/users shape: the safe user fields plus the school/org
@@ -839,6 +852,50 @@ export function buildSwaggerSpec(req?: Request) {
               },
             },
             "401": { description: "Unauthorized" },
+          },
+        },
+      },
+      "/api/auth/view-as": {
+        post: {
+          tags: ["Auth"],
+          summary: "View the app as another user (administrators only)",
+          description:
+            "Re-issues the access token with the target user's effective role, school and organization, " +
+            "while `sub` stays the administrator's. The refresh cookie is not re-issued, so a token refresh " +
+            "ends the impersonation. An impersonated session can never reach an admin-only route.",
+          security: [{ [bearerScheme]: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["user_id"],
+                  properties: { user_id: { type: "integer" } },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Token for the impersonated session" },
+            "400": { description: "Already viewing as another user, self, or the target is deactivated" },
+            "403": { description: "Not an administrator, or the target is in another organization" },
+            "404": { description: "User not found" },
+          },
+        },
+      },
+      "/api/auth/view-as/stop": {
+        post: {
+          tags: ["Auth"],
+          summary: "Return to your own profile",
+          description:
+            "Authorizes on the impersonation claim rather than on admin rights, then re-reads the " +
+            "administrator's account from the database before issuing a normal token.",
+          security: [{ [bearerScheme]: [] }],
+          responses: {
+            "200": { description: "Token for the administrator's own session" },
+            "400": { description: "Not viewing as another user" },
+            "403": { description: "The administrator's account no longer has admin rights" },
           },
         },
       },

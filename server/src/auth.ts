@@ -25,12 +25,30 @@ import {
 // Validation happens once, at the authorization boundary: an unknown key holds
 // NO capability (see `requireCapability` and roles-cache.ts).
 export interface AccessPayload {
-  sub: number; // user id
+  sub: number; // user id — the ACTOR, even while impersonating
   email: string;
   role: string;
   school_id: number | null;
   organization_id: number | null; // the user's single org (tenant boundary)
   type: "access";
+  /**
+   * Present only while an administrator is viewing the app as another user
+   * (docs/plans/view-as.md). Its presence IS the "this session is impersonated"
+   * marker, so nothing else has to track that state.
+   *
+   * `sub`/`email`/`role`/`school_id`/`organization_id` above stay the ACTOR's
+   * identity, and the EFFECTIVE identity (the target's) is what `role`,
+   * `school_id` and `organization_id` carry. That split is what lets every
+   * existing scoping site keep reading the fields it always read, while
+   * `/auth/refresh` — which re-derives everything from `sub` — still lands on
+   * the administrator's own account.
+   */
+  act?: {
+    sub: number;
+    email: string;
+    role: string;
+    display_name: string;
+  };
 }
 
 export interface RefreshPayload {
@@ -62,6 +80,17 @@ interface JwtUser {
   role: string;
   school_id: number | null;
   organization_id: number | null;
+  /**
+   * Set while an administrator is viewing the app as another user. The fields
+   * above are the EFFECTIVE identity (the target's); this block names the
+   * administrator behind it. See docs/plans/view-as.md.
+   */
+  impersonating?: {
+    id: number;
+    email: string;
+    role: string;
+    display_name: string;
+  };
 }
 
 export type { JwtUser };
@@ -88,6 +117,12 @@ export function signAccessToken(user: {
   role: string;
   school_id: number | null;
   organization_id: number | null;
+  impersonating?: {
+    id: number;
+    email: string;
+    role: string;
+    display_name: string;
+  };
 }): string {
   const payload: AccessPayload = {
     sub: user.id,
@@ -97,6 +132,16 @@ export function signAccessToken(user: {
     organization_id: user.organization_id,
     type: "access",
   };
+  // Only written when present, so a normal token stays byte-identical to what
+  // this function produced before View As existed.
+  if (user.impersonating) {
+    payload.act = {
+      sub: user.impersonating.id,
+      email: user.impersonating.email,
+      role: user.impersonating.role,
+      display_name: user.impersonating.display_name,
+    };
+  }
   return jwt.sign(payload, env.auth.accessSecret, {
     expiresIn: env.auth.accessExpiresIn,
   } as SignOptions);
@@ -216,6 +261,16 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
       role: payload.role,
       school_id: payload.school_id,
       organization_id: orgClaim,
+      ...(payload.act
+        ? {
+            impersonating: {
+              id: payload.act.sub,
+              email: payload.act.email,
+              role: payload.act.role,
+              display_name: payload.act.display_name,
+            },
+          }
+        : {}),
     };
     next();
   } catch {
@@ -340,6 +395,19 @@ export function requireAdmin() {
       res.status(401).json({ error: "Unauthenticated" });
       return;
     }
+    // ★ An impersonated session is NEVER administrator, whatever the target's
+    // role says (docs/plans/view-as.md D5). Without this, an administrator
+    // viewing as a second administrator keeps admin power, and one viewing as a
+    // role they just granted `is_admin` finds the settings pages that let them
+    // undo it still open. Checked before the catalog lookup because it is a
+    // property of the SESSION, not of the role.
+    if (req.user.impersonating) {
+      res.status(403).json({
+        error:
+          "Forbidden: not available while viewing as another user. Return to your own profile first.",
+      });
+      return;
+    }
     try {
       const row = await findRoleByKey(req.user.role);
       if (!row?.is_admin) {
@@ -412,6 +480,16 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
         role: payload.role,
         school_id: payload.school_id,
         organization_id: payload.organization_id,
+        ...(payload.act
+          ? {
+              impersonating: {
+                id: payload.act.sub,
+                email: payload.act.email,
+                role: payload.act.role,
+                display_name: payload.act.display_name,
+              },
+            }
+          : {}),
       };
     } catch {
       // Invalid/expired token — treat as anonymous rather than rejecting.

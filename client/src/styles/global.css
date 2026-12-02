@@ -215,6 +215,30 @@ p { margin: 0; }
 .banner .user-menu-item:hover { background: var(--tint); color: var(--accent); }
 .banner .user-menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
+/* "Viewing as" chip (docs/plans/view-as.md). Deliberately NOT styled like the
+   account chip: it is a state, not a control, and it is the only thing telling
+   an administrator the session is impersonated. Amber rather than the accent
+   colour so it reads as a warning at a glance. */
+.banner .view-as-wrap { position: relative; margin-right: 6px; }
+.banner .view-as-chip {
+  display: flex; align-items: center; gap: 8px; cursor: pointer;
+  padding: 6px 10px; border-radius: var(--radius);
+  border: 1px solid var(--orange-tint-line);
+  background: var(--orange-tint);
+  color: var(--wcpss-orange-strong);
+  font-size: 0.75rem; font-weight: 600; max-width: 340px;
+  transition: background 0.15s ease;
+}
+.banner .view-as-chip:hover,
+.banner .view-as-chip[aria-expanded="true"] { background: var(--staff-tint-hover); }
+.banner .view-as-chip .va-text {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.banner .view-as-chip .va-text strong { font-weight: 800; }
+.banner .view-as-chip .va-caret { flex-shrink: 0; }
+.banner .view-as-menu { min-width: 230px; }
+.banner .user-menu-item:disabled { opacity: 0.6; cursor: not-allowed; }
+
 /* Body layout */
 .body-flex { display: flex; flex: 1; min-height: 0; }
 
@@ -711,12 +735,15 @@ input.edit-input {
 }
 
 /* Inline alerts */
-.alert-error, .alert-success {
+.alert-error, .alert-success, .alert-info {
   padding: 10px 12px; border-radius: var(--radius); font-size: 0.8125rem; margin-bottom: 16px;
   border: 1px solid transparent;
 }
 .alert-error { background: var(--orange-tint); color: var(--vacant-fg); border-color: var(--orange-tint-line); }
 .alert-success { background: var(--filled-bg); color: var(--filled-fg); border-color: var(--tint-line); }
+/* An explanation, not a failure — used where the page has to say why it is
+   empty (the staff queue with private forms the account cannot read). */
+.alert-info { background: var(--tint); color: var(--text); border-color: var(--tint-line); }
 
 /* Toasts — a transient confirmation pinned to the viewport rather than to the
    page flow (components/Toast.tsx). Kept out of the alert block above on purpose:

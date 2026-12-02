@@ -405,7 +405,7 @@ function emptyRoleForm(): RoleFormState {
 }
 
 export default function AdminSettings() {
-  const { user } = useAuth();
+  const { user, viewAs } = useAuth();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
   const [orgs, setOrgs] = useState<OrganizationWithMembers[]>([]);
@@ -1448,6 +1448,22 @@ export default function AdminSettings() {
     }
   };
 
+  // View As (docs/plans/view-as.md). The token swap is the whole switch; the
+  // navigation afterwards is what re-runs every panel with the target's role
+  // and scope, since this page is an admin-only route the impersonated session
+  // cannot see.
+  const [viewingAsId, setViewingAsId] = useState<number | null>(null);
+  const handleViewAs = async (u: AdminUser) => {
+    setViewingAsId(u.id);
+    try {
+      await viewAs(u.id);
+      window.location.assign("/");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not start viewing as that user");
+      setViewingAsId(null);
+    }
+  };
+
   return (
     <div>
       <PageHead
@@ -1486,18 +1502,19 @@ export default function AdminSettings() {
                 <th>School</th>
                 <th>Status</th>
                 <th>Test screen</th>
+                <th style={{ width: 120 }}>View As</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={6} style={{ textAlign: "center", padding: 24 }}>
+                  <td colSpan={7} style={{ textAlign: "center", padding: 24 }}>
                     Loading…
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ textAlign: "center", padding: 24 }}>
+                  <td colSpan={7} style={{ textAlign: "center", padding: 24 }}>
                     No users yet. Click <strong>Add User</strong> to create one.
                   </td>
                 </tr>
@@ -1540,6 +1557,28 @@ export default function AdminSettings() {
                         >
                           {u.show_on_test_screen ? "Shown" : "Hidden"}
                         </span>
+                      </td>
+                      <td data-label="View As">
+                        <button
+                          type="button"
+                          className="badge-button"
+                          disabled={u.id === user?.id || !u.active || viewingAsId !== null}
+                          title={
+                            u.id === user?.id
+                              ? "That is your own account"
+                              : !u.active
+                                ? "Deactivated accounts cannot be viewed as"
+                                : `View the app as ${u.display_name} — their role, their school, their data`
+                          }
+                          onClick={(e) => {
+                            // The row is click-to-edit; without this the button
+                            // would also open the edit drawer behind the switch.
+                            e.stopPropagation();
+                            void handleViewAs(u);
+                          }}
+                        >
+                          {viewingAsId === u.id ? "Starting…" : "View As"}
+                        </button>
                       </td>
                     </tr>
                   );

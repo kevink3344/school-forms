@@ -41,6 +41,15 @@ export default function StaffQueue() {
   const [statusFilter, setStatusFilter] = useState("");
   // "" means "all forms". A school normally has exactly one form, in which
   // case we select it outright rather than offering a choice that isn't one.
+  //
+  // ★ The dropdown that changes this is rendered whenever any published form
+  // exists (see `showFormDropdown`). It used to be hidden when there was only
+  // one form, which made this auto-select INVISIBLE — and the queue then
+  // narrowed to a form whose id did not match the submissions' form_id (every
+  // seeded form is school_id=1, so a School Contact at another school saw only
+  // the form that happened to be listed first). The result was "No submissions
+  // for this form yet" for a school that plainly has submissions, with no
+  // control on screen to widen the scope again.
   const [formFilter, setFormFilter] = useState("");
   // Archived submissions are put away, not deleted — so the queue has to be able
   // to show them, and has to SAY how many it is hiding. Staff are the people who
@@ -77,6 +86,16 @@ export default function StaffQueue() {
   // this is the inline notice for a deep link straight to a locked form.
   const [lockedForms, setLockedForms] = useState<AvailableForm[]>([]);
 
+  // ★ The caller's relationship to EVERY published form, so an empty queue can
+  // say why it is empty. `listForms()` returns only the forms this account may
+  // READ, so a School Contact whose school's submissions all live under private
+  // forms they hold no grant on sees one form with none of their rows — and the
+  // page used to stop there, at "No submissions". The reason was invisible and
+  // the remedy (request access) was two clicks away in a menu they had no cause
+  // to open. Null until it arrives, so the empty state does not claim "nothing
+  // is locked" before it has looked.
+  const [formAccess, setFormAccess] = useState<AvailableForm[] | null>(null);
+
   useEffect(() => {
     let cancelled = false;
     api
@@ -86,6 +105,14 @@ export default function StaffQueue() {
       })
       .catch(() => {
         /* not fatal — the queue still works without the notice */
+      });
+    api
+      .listAvailableForms()
+      .then((a) => {
+        if (!cancelled) setFormAccess(a);
+      })
+      .catch(() => {
+        /* not fatal — the empty state falls back to its plain wording */
       });
     return () => {
       cancelled = true;
@@ -121,7 +148,20 @@ export default function StaffQueue() {
     columnEdit,
   } = useSubmissionGrid({ formId, status: statusFilter || undefined });
 
+  // ★ The auto-select in the forms effect below must not fire before the FIRST
+  // list request. It re-runs that request with a form filter, so the caller sees
+  // "All forms" (loading with no form) and then a scoped list, and on a school
+  // whose only form has no submissions of its own the page settles on "No
+  // submissions for this form yet" — a claim about the data that the first,
+  // unfiltered request had already disproved. This holds the grid until the form
+  // list is known, so the first request is the one the auto-select would make.
+  const [formsResolved, setFormsResolved] = useState(false);
+
   useEffect(() => {
+    // Wait for the form list: the auto-select below can change `formFilter`, and
+    // requesting before it settles would show "All forms" rows and then replace
+    // them with a scoped list (see `formsResolved`).
+    if (!formsResolved) return;
     let cancelled = false;
     setLoading(true);
     // Clear the previous failure on every run, so a retry that succeeds cannot
@@ -154,7 +194,7 @@ export default function StaffQueue() {
     return () => {
       cancelled = true;
     };
-  }, [statusFilter, formFilter, showArchived, reloadKey]);
+  }, [statusFilter, formFilter, showArchived, reloadKey, formsResolved]);
 
   // What the list above cannot tell us — a filtered list is the wrong instrument
   // for reporting its own omissions, because with the archived rows hidden they
@@ -193,10 +233,19 @@ export default function StaffQueue() {
       .then((f) => {
         if (cancelled) return;
         setForms(f);
-        // One form is not a choice — land on it.
-        if (f.length === 1) setFormFilter(String(f[0].id));
+        // One form is not a choice — land on it. The dropdown still renders
+        // (offering "All forms") and the empty message names the form rather
+        // than blaming the school.
+        if (f.length === 1) {
+          setFormFilter(String(f[0].id));
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        /* the queue still works unscoped */
+      })
+      .finally(() => {
+        if (!cancelled) setFormsResolved(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -210,6 +259,28 @@ export default function StaffQueue() {
   // live form beside an archived one does not silently scope the queue and hide
   // the archived form's submissions.
   const selectable = selectableForms(forms);
+
+  // ★ The private forms this account cannot read. When the queue is empty, these
+  // are the likeliest reason: their school's submissions are filed under a form
+  // the account has no grant on, so those rows are absent from every list it can
+  // request. Naming them turns a dead end into a request.
+  const lockedForMe = (formAccess ?? []).filter(
+    (f) => f.access === "none" || f.access === "denied"
+  );
+
+  // The form the queue is currently narrowed to, if any. Drives the dropdown's
+  // visibility and the empty message, so both describe the same scope the list
+  // request used.
+  const selectedForm = formFilter
+    ? forms.find((f) => String(f.id) === formFilter) ?? null
+    : null;
+
+  // Offer the choice whenever there is at least one published form. The earlier
+  // rule — hide it when there is only one form — is what stranded the caller:
+  // the auto-select scoped the queue to a form with none of their school's rows,
+  // and the only way back to "All forms" was a dropdown that was not rendered.
+  // "All forms" must always be reachable, so the dropdown is too.
+  const showFormDropdown = selectable.length > 0;
 
   const counts = {
     submitted: rows.filter((r) => r.status === "submitted").length,
@@ -275,7 +346,7 @@ export default function StaffQueue() {
           alignItems: "flex-end",
         }}
       >
-        {forms.length > 1 && (
+        {showFormDropdown && (
           <div className="filter-group">
             <label htmlFor="sq-form">Forms</label>
             <select
@@ -402,12 +473,65 @@ export default function StaffQueue() {
             showArchived
               ? "No archived submissions match these filters."
               : formFilter
-                ? "No submissions for this form yet."
+                ? // Name the form and say how many submissions it holds
+                  // org-wide. "No submissions for this form yet" read as a claim
+                  // about the school, which is exactly wrong when the school's
+                  // data sits under a different form.
+                  `No submissions for ${
+                    selectedForm ? formLabel(selectedForm) : "this form"
+                  } for your school.${
+                    selectedForm && (selectedForm.submission_count ?? 0) > 0
+                      ? ` That form has ${selectedForm.submission_count} submission${
+                          selectedForm.submission_count === 1 ? "" : "s"
+                        } elsewhere in the organization — choose “All forms” to see every submission for your school.`
+                      : ""
+                  }`
                 : schoolScoped
-                  ? "No submissions for your school yet."
+                  ? // The count comes from the archive strip, which is read with
+                    // the same filters as this list. Saying "no submissions" while
+                    // that number is above zero would be the page contradicting
+                    // itself; say what was actually found instead.
+                    archiveCounts && archiveCounts.active > 0
+                    ? `None of your school's ${archiveCounts.active} submission${
+                        archiveCounts.active === 1 ? " is" : "s are"
+                      } attached to a form you can list — choose “All forms” to see them.`
+                    : "No submissions for your school yet."
                   : "No submissions yet."
           }
         />
+      )}
+
+      {/* ★ Why an empty queue is empty (docs/plans/public-private-forms.md).
+          A School Contact is limited to their own school, but their school's
+          submissions may all be filed under PRIVATE forms they hold no grant on
+          — those rows are absent from every list they can request, so the queue
+          reads "No submissions for your school yet" while the school plainly has
+          some. This names the forms and points at the page where access is
+          requested, which is otherwise reachable only by knowing to look. */}
+      {!busy && !loadError && !showArchived && rows.length === 0 && lockedForMe.length > 0 && (
+        <div className="alert-info" role="note" style={{ marginTop: 12 }}>
+          <div>
+            <strong>
+              {lockedForMe.length === 1
+                ? "1 private form is"
+                : `${lockedForMe.length} private forms are`}{" "}
+              not readable by your account.
+            </strong>{" "}
+            If your school's submissions are filed under{" "}
+            {lockedForMe.length === 1 ? "it" : "one of them"}, they cannot appear
+            here until you have access.
+          </div>
+          <div style={{ marginTop: 6 }}>
+            {lockedForMe.map((f) => f.title).join(", ")}
+          </div>
+          <button
+            className="secondary-button"
+            style={{ marginTop: 10 }}
+            onClick={() => navigate("/staff/forms")}
+          >
+            Request access
+          </button>
+        </div>
       )}
 
       {/* The bulk column editor's save bar (docs/plans/column-bulk-edit.md) —

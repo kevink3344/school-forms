@@ -20,8 +20,10 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
   requireAuth,
+  requireAdmin,
   requireRoles,
   optionalAuth,
+  type JwtUser,
 } from "../auth.js";
 import {
   loginSchema,
@@ -29,6 +31,7 @@ import {
   selectLoginSchema,
   selectUsersQuerySchema,
   changePasswordSchema,
+  viewAsSchema,
 } from "../schemas.js";
 import {
   findRoleByKey,
@@ -83,7 +86,7 @@ async function capabilitiesFor(role: string) {
   };
 }
 
-async function toUserDto(user: { id: number; email: string; role: string; school_id: number | null; organization_id: number; display_name: string; must_change_password: boolean }) {
+async function toUserDto(user: { id: number; email: string; role: string; school_id: number | null; organization_id: number; display_name: string; must_change_password: boolean }, viewingAs?: JwtUser["impersonating"]) {
   const [org, school, capabilities] = await Promise.all([
     getOrganizationById(user.organization_id),
     user.school_id ? getSchool(user.school_id) : Promise.resolve(null),
@@ -104,6 +107,11 @@ async function toUserDto(user: { id: number; email: string; role: string; school
     // the change-password screen, which is the only thing stopping a temporary
     // password handed over by an administrator from being a permanent one.
     must_change_password: user.must_change_password,
+    // Non-null only while an administrator is viewing the app as this user
+    // (docs/plans/view-as.md). The client renders the "Viewing as" chip from it.
+    viewing_as: viewingAs
+      ? { id: viewingAs.id, display_name: viewingAs.display_name, email: viewingAs.email, role: viewingAs.role }
+      : null,
   };
 }
 
@@ -117,22 +125,132 @@ async function orgIsActive(user: { organization_id: number }): Promise<boolean> 
 
 // -----------------------------------------------------------------------------
 // GET /api/auth/me — return current user (requires auth)
+//
+// While impersonating, `req.user.id` is the ACTOR and the effective identity is
+// the target's, so the DTO is built from the TARGET and the actor is passed
+// separately as `viewing_as`. Loading by `req.user.id` here would have returned
+// the administrator's own profile with the target's role — the worst of both.
 // -----------------------------------------------------------------------------
 authRouter.get("/me", requireAuth, async (req, res, next) => {
   try {
-    const user = await getUserById(req.user!.id);
+    const impersonating = req.user!.impersonating;
+    const user = await getUserById(impersonating ? impersonating.id : req.user!.id);
     if (!user) {
       res.status(404).json({ error: "User not found" });
       return;
     }
-    res.json(await toUserDto(user));
+    res.json(await toUserDto(user, impersonating));
   } catch (err) {
     next(err);
   }
 });
 
 // -----------------------------------------------------------------------------
-// POST /api/auth/register — staff OR admin registration (admin seeded)
+// POST /api/auth/view-as — an administrator views the app as another user
+// (docs/plans/view-as.md)
+// -----------------------------------------------------------------------------
+authRouter.post("/view-as", requireAuth, requireAdmin(), async (req, res, next) => {
+  try {
+    const parsed = viewAsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "A user_id is required" });
+      return;
+    }
+    // No nesting: the token already carries an `act`, so the caller is not the
+    // administrator they claim to be.
+    if (req.user!.impersonating) {
+      res.status(400).json({ error: "Already viewing as another user. Return to your own profile first." });
+      return;
+    }
+    if (parsed.data.user_id === req.user!.id) {
+      res.status(400).json({ error: "You are already signed in as yourself." });
+      return;
+    }
+    const target = await getUserById(parsed.data.user_id);
+    if (!target) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    if (!target.active) {
+      res.status(400).json({ error: "That account is deactivated." });
+      return;
+    }
+    // Same tenant rule as routes/users.ts: an administrator manages only users
+    // in their own organization, and viewing is a stronger version of that.
+    if (String(target.organization_id) !== String(req.user!.organization_id)) {
+      res.status(403).json({ error: "You can only view users within your own organization." });
+      return;
+    }
+
+    // The refresh cookie is deliberately NOT re-issued. It stays the actor's,
+    // which is what makes /auth/refresh restore the administrator rather than
+    // silently continuing — or worse, escalating — the impersonation.
+    const accessToken = signAccessToken({
+      id: req.user!.id,
+      email: req.user!.email,
+      role: target.role,
+      school_id: target.school_id,
+      organization_id: target.organization_id,
+      impersonating: {
+        id: target.id,
+        email: target.email,
+        role: target.role,
+        display_name: target.display_name,
+      },
+    });
+    res.json({
+      access_token: accessToken,
+      token_type: "bearer",
+      user: await toUserDto(target, {
+        id: target.id,
+        email: target.email,
+        role: target.role,
+        display_name: target.display_name,
+      }),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// POST /api/auth/view-as/stop — return to the administrator's own profile
+//
+// ★ NOT behind requireAdmin(): the caller is impersonating, so their effective
+// role is the target's and requireAdmin would refuse them the one route that
+// gets them out. It authorizes on `act` instead, then re-reads the ACTOR from
+// the database rather than trusting the token — so an administrator demoted
+// mid-session cannot use "stop" to climb back into an admin token.
+// -----------------------------------------------------------------------------
+authRouter.post("/view-as/stop", requireAuth, async (req, res, next) => {
+  try {
+    if (!req.user!.impersonating) {
+      res.status(400).json({ error: "Not viewing as another user" });
+      return;
+    }
+    const actor = await getUserById(req.user!.id);
+    if (!actor) {
+      res.status(401).json({ error: "User not found" });
+      return;
+    }
+    if (!actor.active) {
+      res.status(401).json({ error: "Your account is deactivated." });
+      return;
+    }
+    const role = await findRoleByKey(actor.role);
+    if (!role?.is_admin) {
+      res.status(403).json({ error: "Forbidden: administrator access required" });
+      return;
+    }
+    res.json({
+      access_token: signAccessToken(actor),
+      token_type: "bearer",
+      user: await toUserDto(actor),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 // -----------------------------------------------------------------------------
 authRouter.post("/register", async (req, res, next) => {
   try {

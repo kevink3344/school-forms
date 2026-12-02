@@ -283,6 +283,24 @@ export const api = {
     return request<User>("/api/auth/me", { auth: true });
   },
 
+  // View As (docs/plans/view-as.md). Both return a NEW access token, which the
+  // caller must store — the impersonation lives in the token, so without
+  // `setToken` the request would succeed and the app would carry on unchanged.
+  async viewAs(userId: number): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/auth/view-as", {
+      method: "POST",
+      auth: true,
+      body: { user_id: userId },
+    });
+  },
+
+  async stopViewAs(): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/auth/view-as/stop", {
+      method: "POST",
+      auth: true,
+    });
+  },
+
   async logout(): Promise<void> {
     try {
       await request<{ message: string }>("/api/auth/logout", {

@@ -113,6 +113,16 @@ export interface User {
   // quietly become a permanent one. Cleared by a successful password change.
   // See docs/plans/password-recovery.md.
   must_change_password: boolean;
+  // Non-null only while an administrator is viewing the app as this user
+  // (POST /api/auth/view-as). The fields above are the TARGET's effective
+  // identity; this block names the administrator behind the session, and the
+  // top bar renders the "Viewing as" chip from it. See docs/plans/view-as.md.
+  viewing_as?: {
+    id: number;
+    display_name: string;
+    email: string;
+    role: string;
+  } | null;
   // What this account's role permits. RESOLVED BY THE SERVER from the role
   // catalog — never derived on the client from `role`, because the client's copy
   // was the one that decided where a signed-in account LANDED: a custom role sent

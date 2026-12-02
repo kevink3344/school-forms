@@ -23,6 +23,10 @@ interface AuthContextValue {
   }) => Promise<User>;
   logout: () => Promise<void>;
   setUser: (u: User) => void;
+  /** Start viewing the app as another user (administrators only). */
+  viewAs: (userId: number) => Promise<User>;
+  /** Return to the administrator's own profile. */
+  stopViewAs: () => Promise<User>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -86,9 +90,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  // View As (docs/plans/view-as.md). The impersonation lives in the access
+  // token, so storing the new one is the whole switch — every subsequent
+  // request carries the target's effective identity.
+  const viewAs = useCallback(async (userId: number) => {
+    const res = await api.viewAs(userId);
+    setToken(res.access_token);
+    setUser(res.user);
+    return res.user;
+  }, []);
+
+  const stopViewAs = useCallback(async () => {
+    const res = await api.stopViewAs();
+    setToken(res.access_token);
+    setUser(res.user);
+    return res.user;
+  }, []);
+
   const value = useMemo(
-    () => ({ user, loading, login, loginSelect, registerStaff, logout, setUser }),
-    [user, loading, login, loginSelect, registerStaff, logout]
+    () => ({ user, loading, login, loginSelect, registerStaff, logout, setUser, viewAs, stopViewAs }),
+    [user, loading, login, loginSelect, registerStaff, logout, viewAs, stopViewAs]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

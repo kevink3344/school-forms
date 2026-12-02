@@ -14,6 +14,8 @@ import {
   ChevronDown,
   ListChecks,
   Inbox,
+  Eye,
+  Undo2,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { FORCED_PASSWORD_PATH } from "../pages/account/ChangePasswordPage";
@@ -126,7 +128,7 @@ export function FormIdBadge({ id }: { id: number }) {
 // App shell (banner + sidebar + main)
 // ---------------------------------------------------------------------------
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, logout } = useAuth();
+  const { user, logout, stopViewAs } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   // The left menu is an off-canvas drawer at every width and starts closed;
@@ -135,6 +137,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   // The account dropdown on the user's name in the banner.
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  // The "Viewing as" dropdown, present only while impersonating.
+  const [viewAsOpen, setViewAsOpen] = useState(false);
+  const viewAsRef = useRef<HTMLDivElement>(null);
+  const [stoppingViewAs, setStoppingViewAs] = useState(false);
 
   // Which roles currently see the Documents link, from the public
   // `documents_link` setting (see lib/useDocumentsEnabled). This is the ONLY
@@ -180,6 +186,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     setSidebarOpen(false);
     setUserMenuOpen(false);
+    setViewAsOpen(false);
   }, [location.pathname]);
 
   // Close the account menu on an outside click. `mousedown` (not `click`) so the
@@ -195,6 +202,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => document.removeEventListener("mousedown", onDown);
   }, [userMenuOpen]);
 
+  // Same for the "Viewing as" dropdown.
+  useEffect(() => {
+    if (!viewAsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (viewAsRef.current && !viewAsRef.current.contains(e.target as Node)) {
+        setViewAsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [viewAsOpen]);
+
   // Lock body scroll while the drawer is open.
   useEffect(() => {
     document.body.style.overflow = sidebarOpen ? "hidden" : "";
@@ -203,23 +222,42 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, [sidebarOpen]);
 
-  // Esc closes the drawer or the account menu.
+  // Esc closes the drawer or either menu.
   useEffect(() => {
-    if (!sidebarOpen && !userMenuOpen) return;
+    if (!sidebarOpen && !userMenuOpen && !viewAsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setSidebarOpen(false);
         setUserMenuOpen(false);
+        setViewAsOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sidebarOpen, userMenuOpen]);
+  }, [sidebarOpen, userMenuOpen, viewAsOpen]);
 
   const handleLogout = async () => {
     setSidebarOpen(false);
     await logout();
     navigate("/login");
+  };
+
+  // Returning to the administrator's own profile replaces the token, so the
+  // page has to leave whatever the impersonated session was looking at — that
+  // route may not exist for the administrator, and the admin-only pages the
+  // target could not reach are exactly where they want to go back to.
+  const handleStopViewAs = async () => {
+    setStoppingViewAs(true);
+    try {
+      await stopViewAs();
+      setViewAsOpen(false);
+      navigate("/");
+    } catch {
+      // The chip stays; a failed stop is visible as "nothing happened" rather
+      // than as a session that silently half-changed.
+    } finally {
+      setStoppingViewAs(false);
+    }
   };
 
   return (
@@ -249,6 +287,46 @@ export function AppShell({ children }: { children: ReactNode }) {
               sidebar link below IS toggleable. See
               docs/plans/access-requests.md §5.4. */}
           <NotificationBell />
+          {/* "Viewing as" (docs/plans/view-as.md). Sits BEFORE the account chip
+              so the account chip never moves when it appears, and is tinted as a
+              warning state rather than a control: it is the only thing that says
+              the session is impersonated, so it must not read as decoration. */}
+          {user?.viewing_as && (
+            <div className="view-as-wrap" ref={viewAsRef}>
+              <button
+                type="button"
+                className="view-as-chip"
+                aria-haspopup="menu"
+                aria-expanded={viewAsOpen}
+                title={`You are viewing the app as ${user.viewing_as.display_name}. Changes you make are recorded as theirs.`}
+                onClick={() => setViewAsOpen((o) => !o)}
+              >
+                <Eye size={15} aria-hidden="true" />
+                <span className="va-text">
+                  Viewing as <strong>{user.viewing_as.display_name}</strong> ({user.role})
+                </span>
+                <ChevronDown size={14} className="va-caret" aria-hidden="true" />
+              </button>
+              {viewAsOpen && (
+                <div className="user-menu view-as-menu" role="menu">
+                  <div className="user-menu-head">
+                    <div className="um-name">{user.viewing_as.display_name}</div>
+                    <div className="um-email">{user.viewing_as.email}</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="user-menu-item"
+                    disabled={stoppingViewAs}
+                    onClick={handleStopViewAs}
+                  >
+                    <Undo2 size={16} />
+                    {stoppingViewAs ? "Returning…" : "Return to my profile"}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {user && (
             <div className="user-menu-wrap" ref={userMenuRef}>
               <button

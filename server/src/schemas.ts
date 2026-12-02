@@ -77,8 +77,12 @@ export const selectLoginSchema = z.object({
 });
 
 // Query params for the select-mode user dropdown.
-export const selectUsersQuerySchema = z.object({
-  org: z.string().min(1).max(60).optional(),
+export const selectUsersQuerySchema = z.object({  org: z.string().min(1).max(60).optional(),
+});
+
+// View As (docs/plans/view-as.md): the administrator names the user to view as.
+export const viewAsSchema = z.object({
+  user_id: z.number().int().positive(),
 });
 
 export const refreshSchema = z.object({
