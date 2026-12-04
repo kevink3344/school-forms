@@ -11,6 +11,7 @@ import {
   restoreSubmission,
   deleteSubmission,
   submissionArchiveCounts,
+  listSubmissionAnswerValues,
   createAdhocField,
   updateAdhocField,
   deleteAdhocField,
@@ -189,6 +190,10 @@ async function submissionFiltersFrom(req: Request) {
     // a hand-crafted request cannot use the search to probe a hidden answer.
     q: req.query.q ? String(req.query.q).slice(0, 200) : undefined,
     qFieldId: await authorizedSearchFieldId(req),
+    // The exact-answer filter (the dashboard's "Course Choice #1" dropdown),
+    // authorized the same way and for the same reason as `q_field_id`: a field
+    // the caller may not see is dropped rather than refused.
+    ...(await authorizedAnswerFilter(req)),
     // ★ The viewer travels WITH the filter, so the list and the archive counts
     // narrow together — see the note on SubmissionListFilters.
     viewer: req.user!,
@@ -211,6 +216,33 @@ async function authorizedSearchFieldId(req: Request): Promise<number | null> {
     req.user!.role === "admin"
   );
   return visible.some((c) => c.key === `field_${raw}`) ? raw : null;
+}
+
+// The field an exact answer is matched against, and the answer itself.
+//
+// Both halves are needed for the filter to mean anything, so a request carrying
+// only one gets neither — the same rule `q_field_id` follows. The field is
+// authorized against the caller's visible columns exactly as `q_field_id` is: a
+// `field_N` they may not see is dropped rather than refused, so a hand-crafted
+// request cannot use the dropdown to probe a hidden answer.
+async function authorizedAnswerFilter(
+  req: Request
+): Promise<{ answerFieldId: number | null; answerValue: string | null }> {
+  const none = { answerFieldId: null, answerValue: null };
+  const rawField = req.query.answer_field_id ? Number(req.query.answer_field_id) : NaN;
+  if (!Number.isInteger(rawField) || rawField <= 0) return none;
+  const value = req.query.answer_value ? String(req.query.answer_value).slice(0, 500) : "";
+  if (!value) return none;
+  const formId = req.query.form_id ? Number(req.query.form_id) : NaN;
+  if (!Number.isInteger(formId) || formId <= 0) return none;
+  const visible = filterColumnsForRole(
+    await getExportColumns(formId),
+    req.user!.role,
+    req.user!.role === "admin"
+  );
+  return visible.some((c) => c.key === `field_${rawField}`)
+    ? { answerFieldId: rawField, answerValue: value }
+    : none;
 }
 
 // -----------------------------------------------------------------------------
@@ -253,6 +285,57 @@ submissionsRouter.get("/", requireAuth, requireRoles("staff", "cdm_contact", "ad
 submissionsRouter.get("/archive/counts", requireAuth, requireRoles("staff", "cdm_contact", "admin"), async (req, res, next) => {
   try {
     res.json(await submissionArchiveCounts(await submissionFiltersFrom(req)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// STAFF: GET /api/submissions/answer-values?field_id=[&form_id=] — the distinct
+// answers one field holds across the rows the CURRENT filter selects.
+//
+// Feeds the dashboard's "Course Choice #1" dropdown. The options come from the
+// answers themselves rather than from the form's configured option list, so an
+// option nobody chose is never offered and a free-text answer still appears.
+//
+// `form_id` is required: a field id is unique across forms, so without it the
+// answer to "which form's field is this?" is not knowable and the visibility
+// check below would have to guess. The "All forms" dropdown asks once per form
+// that has the question and merges the lists, rather than asking once for all of
+// them — which is also what keeps the check exact.
+//
+// The filters are read by the SAME reader as the list, and the answer filter
+// itself is stripped: choosing "NC Math" must not leave it as the only option.
+// Registered at a two-segment path, like the counts route, so it can never be
+// captured by `GET /:publicId`.
+// -----------------------------------------------------------------------------
+submissionsRouter.get("/answer-values", requireAuth, requireRoles("staff", "cdm_contact", "admin"), async (req, res, next) => {
+  try {
+    const fieldId = req.query.field_id ? Number(req.query.field_id) : NaN;
+    if (!Number.isInteger(fieldId) || fieldId <= 0) {
+      res.status(400).json({ error: "field_id is required" });
+      return;
+    }
+    const formId = req.query.form_id ? Number(req.query.form_id) : NaN;
+    if (!Number.isInteger(formId) || formId <= 0) {
+      res.status(400).json({ error: "form_id is required" });
+      return;
+    }
+    // The field must be one this caller can see on that form — the same
+    // authorization the list applies to `answer_field_id`, so the dropdown can
+    // never be used to enumerate a hidden column's answers.
+    const visible = filterColumnsForRole(
+      await getExportColumns(formId),
+      req.user!.role,
+      req.user!.role === "admin"
+    );
+    if (!visible.some((c) => c.key === `field_${fieldId}`)) {
+      res.status(403).json({ error: "Forbidden: no access to this field" });
+      return;
+    }
+    const { answerFieldId: _ignoredField, answerValue: _ignoredValue, ...filters } =
+      await submissionFiltersFrom(req);
+    res.json(await listSubmissionAnswerValues({ ...filters, fieldId }));
   } catch (err) {
     next(err);
   }

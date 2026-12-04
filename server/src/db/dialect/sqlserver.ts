@@ -246,4 +246,15 @@ export const sqlserverDialect: Dialect = {
       `      ORDER BY ff.sort_order, scs.id)`
     );
   },
+
+  answerOptionRows(column) {
+    // The SQL Server half of the "Course Choice #1" dropdown's option list.
+    //
+    // `STRING_SPLIT` on the double quote turns `["A","B"]` into `[`, `A`, `,`,
+    // `B` and `]` — the empty strings between adjacent quotes are dropped here,
+    // and the caller drops the four punctuation leftovers by testing for an
+    // empty value after the split. A single-choice answer (plain text, no
+    // quotes) comes back whole, which is why this works for both shapes.
+    return `CROSS APPLY STRING_SPLIT(${column}, N'"') AS o`;
+  },
 };

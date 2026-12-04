@@ -118,8 +118,15 @@ const READ_SITES: Record<string, ReadSite> = {
       "filter so the UI can say what it is hiding. If either predicate disappeared the pair would " +
       "silently under-report.",
   },
-  "queries.ts::getSubmissionByPublicId": {
+  "queries.ts::listSubmissionAnswerValues": {
     requires: [],
+    readsSubmissions: true,
+    why:
+      "BOTH SIDES: the dashboard's \"Course Choice #1\" dropdown options. It is a chooser, not a view — " +
+      "narrowing it to the active list would make an archived submission's course unselectable while " +
+      "the Archive view is open, which is the one view where those rows are meant to be found.",
+  },
+  "queries.ts::getSubmissionByPublicId": {    requires: [],
     readsSubmissions: true,
     why:
       "BY IDENTITY: the detail page. Archiving hides a submission from views, it does not make its " +

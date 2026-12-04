@@ -66,9 +66,47 @@ function writeAllFormsHidden(hidden: Set<string>) {
   }
 }
 
+/**
+ * Field definitions for one form, built from its export columns.
+ *
+ * The preview carries `type`/`options` on every column, so this is the only
+ * source needed — GET /api/forms/:id is admin-only and staff need the grid too.
+ * Shared by the single-form path and the per-form "All forms" path so a value
+ * renders identically whichever one supplied it.
+ */
+export function fieldMetaFromColumns(
+  columns: Pick<ExportColumn, "key" | "label" | "type" | "options" | "staff_only" | "roles">[],
+  formId: number
+): Map<number, FormField> {
+  const meta = new Map<number, FormField>();
+  for (const c of columns) {
+    const m = /^field_(\d+)$/.exec(c.key);
+    if (!m) continue;
+    const id = Number(m[1]);
+    meta.set(id, {
+      id,
+      form_id: formId,
+      label: c.label,
+      type: c.type ?? "text",
+      options: c.options ?? null,
+      required: false,
+      staff_only: c.staff_only,
+      roles: c.roles,
+      sort_order: 0,
+      placeholder: null,
+    });
+  }
+  return meta;
+}
+
 export interface SubmissionGridOptions {
   /** The selected form, or 0 for "all forms". */
   formId: number;
+  /**
+   * Every form the "all forms" view can show. Only read when `formId` is 0: the
+   * grid loads each one's values so a per-row-form column can render.
+   */
+  formIds?: number[];
   /** Status filter, forwarded to the preview so the values match the row list. */
   status?: string;
   /** Optional school filter. Ignored by the server for school-scoped roles. */
@@ -81,6 +119,10 @@ export interface SubmissionGridOptions {
   q?: string;
   /** The form field the search is narrowed to, or undefined for any field. */
   qFieldId?: number;
+  /** Exact-answer filter: the field it applies to (`field_N`'s id). */
+  answerFieldId?: number;
+  /** Exact-answer filter: the answer a row must hold. */
+  answerValue?: string;
 }
 
 export interface SubmissionGridState {
@@ -96,6 +138,14 @@ export interface SubmissionGridState {
   valuesByPublicId: Map<string, Record<string, unknown>>;
   /** Field definitions by id — what makes a value renderable and editable. */
   fieldMeta: Map<number, FormField>;
+  /**
+   * With "All forms" the rows come from several forms, so the single-form
+   * `valuesByPublicId` above is empty. These carry the same values per form, so a
+   * column that is resolved per row's own form (Course Choice #1) can read them.
+   */
+  valuesByFormId: Map<number, Map<string, Record<string, unknown>>>;
+  /** Field definitions per form, the companion to `valuesByFormId`. */
+  fieldMetaByFormId: Map<number, Map<number, FormField>>;
   /** True while the extras for the selected form are still in flight. */
   extrasLoading: boolean;
   pickerOpen: boolean;
@@ -112,14 +162,29 @@ export interface SubmissionGridState {
 
 export function useSubmissionGrid({
   formId,
+  formIds = [],
   status,
   schoolId,
   q,
   qFieldId,
+  answerFieldId,
+  answerValue,
 }: SubmissionGridOptions): SubmissionGridState {
   const [preview, setPreview] = useState<ExportPreview | null>(null);
   const [fieldMeta, setFieldMeta] = useState<Map<number, FormField>>(new Map());
   const [valuesByPublicId, setValuesByPublicId] = useState<Map<string, Record<string, unknown>>>(
+    new Map()
+  );
+  // Per-form values for the "All forms" view. Kept apart from the single-form
+  // map above so the two never have to agree: with a form selected the grid
+  // reads `valuesByPublicId`, and with none it reads this.
+  const [valuesByFormId, setValuesByFormId] = useState<
+    Map<number, Map<string, Record<string, unknown>>>
+  >(new Map());
+  // Field definitions per form, for the same "All forms" view. The values above
+  // are only renderable with the field's type in hand, and with no single form
+  // selected there is no single `fieldMeta` to look it up in.
+  const [fieldMetaByFormId, setFieldMetaByFormId] = useState<Map<number, Map<number, FormField>>>(
     new Map()
   );
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -164,7 +229,15 @@ export function useSubmissionGrid({
     let cancelled = false;
     Promise.all([
       api.getFormViewColumns(formId),
-      api.exportPreview({ form_id: formId, status, school_id: schoolId, q, q_field_id: qFieldId }),
+      api.exportPreview({
+        form_id: formId,
+        status,
+        school_id: schoolId,
+        q,
+        q_field_id: qFieldId,
+        answer_field_id: answerFieldId,
+        answer_value: answerValue,
+      }),
     ])
       .then(([cfg, prev]) => {
         if (cancelled) return;
@@ -173,25 +246,7 @@ export function useSubmissionGrid({
         // above are enough. This used to also call `api.getForm(formId)`, which
         // is admin-only — staff and School Contacts need the grid just as much,
         // and the metadata now travels with the columns instead.
-        const meta = new Map<number, FormField>();
-        for (const c of prev.columns) {
-          const m = /^field_(\d+)$/.exec(c.key);
-          if (!m) continue;
-          const id = Number(m[1]);
-          meta.set(id, {
-            id,
-            form_id: formId,
-            label: c.label,
-            type: c.type ?? "text",
-            options: c.options ?? null,
-            required: false,
-            staff_only: c.staff_only,
-            roles: c.roles,
-            sort_order: 0,
-            placeholder: null,
-          });
-        }
-        setFieldMeta(meta);
+        setFieldMeta(fieldMetaFromColumns(prev.columns, formId));
 
         const byPublicId = new Map<string, Record<string, unknown>>();
         for (const row of prev.rows) {
@@ -244,7 +299,61 @@ export function useSubmissionGrid({
     return () => {
       cancelled = true;
     };
-  }, [formId, status, schoolId, q, qFieldId]);
+  }, [formId, status, schoolId, q, qFieldId, answerFieldId, answerValue]);
+
+  // "All forms": the rows come from several forms, so there is no single
+  // preview. The per-form previews are read instead, under the same filters, so a
+  // column resolved per row's own form (Course Choice #1) has a value to show.
+  // Keyed on the ids themselves — the caller rebuilds the array on every render.
+  const allFormsKey = formId ? "" : formIds.join(",");
+  useEffect(() => {
+    const ids = allFormsKey ? allFormsKey.split(",").map(Number) : [];
+    if (!ids.length) {
+      setValuesByFormId(new Map());
+      setFieldMetaByFormId(new Map());
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      ids.map((id) =>
+        api
+          .exportPreview({
+            form_id: id,
+            status,
+            school_id: schoolId,
+            q,
+            q_field_id: qFieldId,
+            answer_field_id: answerFieldId,
+            answer_value: answerValue,
+          })
+          .then(
+            (prev): [number, Map<string, Record<string, unknown>>, Map<number, FormField>] => {
+              const byPublicId = new Map<string, Record<string, unknown>>();
+              for (const row of prev.rows) {
+                const pid = row.submission_public_id;
+                if (typeof pid === "string") byPublicId.set(pid, row);
+              }
+              return [id, byPublicId, fieldMetaFromColumns(prev.columns, id)];
+            }
+          )
+          // One unreadable form must not blank the column for the others.
+          .catch(
+            (): [number, Map<string, Record<string, unknown>>, Map<number, FormField>] => [
+              id,
+              new Map(),
+              new Map(),
+            ]
+          )
+      )
+    ).then((triples) => {
+      if (cancelled) return;
+      setValuesByFormId(new Map(triples.map(([id, values]) => [id, values])));
+      setFieldMetaByFormId(new Map(triples.map(([id, , meta]) => [id, meta])));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [allFormsKey, status, schoolId, q, qFieldId, answerFieldId, answerValue]);
 
   const availableColumns = useMemo<ExportColumn[]>(() => preview?.columns ?? [], [preview]);
   const visibleColumns = useMemo(
@@ -391,6 +500,8 @@ export function useSubmissionGrid({
     hiddenBase,
     valuesByPublicId,
     fieldMeta,
+    valuesByFormId,
+    fieldMetaByFormId,
     extrasLoading: formId > 0 && extrasFormId !== formId,
     pickerOpen,
     openPicker: () => setPickerOpen(true),

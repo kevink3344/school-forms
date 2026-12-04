@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { Columns3, Download, Webhook, Archive, X } from "lucide-react";
@@ -7,7 +7,9 @@ import { PageHead } from "../../components/layout";
 import { Toggle } from "../../components/Toggle";
 import ExportModal from "../../components/ExportModal";
 import ColumnsDrawer from "../../components/ColumnsDrawer";
-import SubmissionsGrid, { ColumnEditBar } from "../../components/SubmissionsGrid";
+import SubmissionsGrid, { ColumnEditBar, courseChoiceFieldId, useCourseChoiceFields, useSubmissionDocuments } from "../../components/SubmissionsGrid";
+import { DocumentsDrawer } from "../../components/DocumentsDrawer";
+import { useDocumentsEnabled } from "../../lib/useDocumentsEnabled";
 import { useSubmissionGrid } from "../../lib/useSubmissionGrid";
 import { fieldIdFromColumnKey, formLabel, searchableColumns, selectableForms } from "../../lib/forms";
 import { useAuth } from "../../context/AuthContext";
@@ -21,6 +23,11 @@ interface Filters {
   // field (the column chosen beside the box); empty means "any field".
   q: string;
   q_field_id: string;
+  // The dashboard's "Course Choice #1" filter: the exact answer a row must hold
+  // in that form's Course Choice #1 field. Empty means "all answers". It is kept
+  // apart from `q` because it is an exact match on one known question, not a
+  // free-text search — "NC Math" must not also select "NC Math 2".
+  course_choice: string;
   // The one non-string member, and deliberately not a `status` value: an
   // archived row KEEPS its workflow status, so this selects WHICH of the two
   // lists you are looking at rather than which rows match. There is no merged
@@ -32,7 +39,7 @@ interface Filters {
 // The five filters a text value can go into. Named so `setFilter` cannot be
 // handed the boolean archive flag it would type as a string — see the toggle
 // below, which has its own setter.
-type TextFilterKey = "school_id" | "form_id" | "status" | "q" | "q_field_id";
+type TextFilterKey = "school_id" | "form_id" | "status" | "q" | "q_field_id" | "course_choice";
 
 // Inline styles for the delete confirmation, matching the form-delete dialog on
 // the Forms page so the two destructive prompts read as the same kind of thing.
@@ -77,12 +84,21 @@ export default function AdminDashboard() {
   // alone — so the invalidation is explicit rather than inferred.
   const [reloadKey, setReloadKey] = useState(0);
 
+  // The row whose documents drawer is open, if any. The drawer reads the
+  // submission itself, so only the id travels.
+  const [documentsFor, setDocumentsFor] = useState<string | null>(null);
+  // Whether this viewer may see documents at all, from the same setting the
+  // detail page's Generate Document panel uses.
+  const documentsEnabled = useDocumentsEnabled(user?.role);
+  const documentsByPublicId = useSubmissionDocuments(documentsEnabled);
+
   const [filters, setFilters] = useState<Filters>({
     school_id: "",
     form_id: "",
     status: "",
     q: "",
     q_field_id: "",
+    course_choice: "",
     archived: false,
   });
 
@@ -103,11 +119,16 @@ export default function AdminDashboard() {
   // no per-form data to render.
   // ---------------------------------------------------------------------------
   const formId = filters.form_id ? Number(filters.form_id) : 0;
+  // The forms the picker offers. Memoised on `forms` so the array identity is
+  // stable across renders — the grid hook keys its per-form loads on the ids.
+  const selectableFormIds = useMemo(() => selectableForms(forms).map((f) => f.id), [forms]);
 
+  // ---------------------------------------------------------------------------
   // Everything form-scoped — the available columns, the picker selection and
   // inline editing — comes from one shared hook, so the staff queue gets the
   // identical grid rather than a copy of it. `extrasLoading` covers the frame
   // where the form changed but its columns have not arrived yet.
+  // ---------------------------------------------------------------------------
   const {
     availableColumns,
     visibleColumns,
@@ -115,6 +136,8 @@ export default function AdminDashboard() {
     hiddenBase,
     valuesByPublicId,
     fieldMeta,
+    valuesByFormId,
+    fieldMetaByFormId,
     extrasLoading,
     pickerOpen,
     openPicker,
@@ -126,11 +149,77 @@ export default function AdminDashboard() {
     columnEdit,
   } = useSubmissionGrid({
     formId,
+    formIds: selectableFormIds,
     status: filters.status || undefined,
     schoolId: filters.school_id ? Number(filters.school_id) : undefined,
     q: filters.q || undefined,
     qFieldId: filters.q_field_id ? Number(filters.q_field_id) : undefined,
+    answerValue: filters.course_choice || undefined,
   });
+
+  // ---------------------------------------------------------------------------
+  // Course Choice #1. The column sits immediately left of Actions, and the
+  // filter lives in the filter bar beside Status.
+  //
+  // The field is found by its LABEL on the selected form. With "All forms" there
+  // is no single form to look the label up on, so the field is looked up on every
+  // selectable form instead: the filter is offered as soon as ANY of them asks the
+  // question, and it then narrows to the rows whose own form asks it too (the
+  // server only returns rows that actually hold the answer).
+  // ---------------------------------------------------------------------------
+  const courseChoiceId = courseChoiceFieldId(availableColumns);
+  // With "All forms" the field id has to be resolved per form, from that form's
+  // own columns — the hook reads each form's export preview and returns only the
+  // forms that actually ask the question.
+  const courseChoiceFields = useCourseChoiceFields(selectableFormIds);
+  const courseChoiceFormIds = useMemo(
+    () => [...courseChoiceFields].filter(([, id]) => id > 0).map(([formId]) => formId),
+    [courseChoiceFields]
+  );
+  // The filter is offered when the selected form asks the question, or — with
+  // "All forms" — when ANY selectable form does.
+  const courseChoiceOffered = formId ? courseChoiceId > 0 : courseChoiceFormIds.length > 0;
+  const [courseChoiceOptions, setCourseChoiceOptions] = useState<string[]>([]);
+  // The options are re-read on every filter change except the choice itself: an
+  // option that selects nothing is a dead end, so the list has to describe the
+  // rows on screen — but narrowing it to the chosen answer would leave that
+  // answer as the only thing selectable, with no way back to "All". With "All
+  // forms" the options are the union of every form that asks the question.
+  useEffect(() => {
+    const formIds = formId ? (courseChoiceId ? [formId] : []) : courseChoiceFormIds;
+    if (!formIds.length) {
+      setCourseChoiceOptions([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      formIds.map((id) =>
+        api
+          .listSubmissionAnswerValues({
+            form_id: id,
+            field_id: formId ? courseChoiceId : courseChoiceFields.get(id) ?? 0,
+            school_id: filters.school_id ? Number(filters.school_id) : undefined,
+            status: filters.status || undefined,
+            q: filters.q || undefined,
+            q_field_id: formId && filters.q_field_id ? Number(filters.q_field_id) : undefined,
+          })
+          .catch(() => [] as string[])
+      )
+    )
+      .then((lists) => {
+        if (cancelled) return;
+        const merged = [...new Set(lists.flat())].sort((a, b) => a.localeCompare(b));
+        setCourseChoiceOptions(merged);
+      })
+      .catch(() => {
+        // An empty list is the honest failure here: the dropdown still offers
+        // "All", and the grid below is unaffected.
+        if (!cancelled) setCourseChoiceOptions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [formId, courseChoiceId, courseChoiceFormIds, courseChoiceFields, filters.school_id, filters.status, filters.q, filters.q_field_id, reloadKey]);
 
   // The columns the search can be narrowed to. The grid hook has already loaded
   // them for the selected form; with "All forms" there is no single form to
@@ -186,6 +275,8 @@ export default function AdminDashboard() {
         status: filters.status || undefined,
         q: filters.q || undefined,
         q_field_id: filters.q_field_id ? Number(filters.q_field_id) : undefined,
+        answer_field_id: courseChoiceId || undefined,
+        answer_value: filters.course_choice || undefined,
         archived: filters.archived,
       })
       .then((s) => {
@@ -197,7 +288,7 @@ export default function AdminDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [filters.school_id, filters.form_id, filters.status, filters.q, filters.q_field_id, filters.archived, reloadKey]);
+  }, [filters.school_id, filters.form_id, filters.status, filters.q, filters.q_field_id, filters.course_choice, courseChoiceId, filters.archived, reloadKey]);
 
   // What the list above cannot tell us. A filtered list is the wrong instrument
   // for reporting its own omissions: with archived rows hidden they are absent by
@@ -265,7 +356,7 @@ export default function AdminDashboard() {
   // describe two different queries at once.
   const clearFilters = () => {
     setSearchInput("");
-    setFilters({ school_id: "", form_id: "", status: "", q: "", q_field_id: "", archived: false });
+    setFilters({ school_id: "", form_id: "", status: "", q: "", q_field_id: "", course_choice: "", archived: false });
   };
 
   const busy = loading || extrasLoading;
@@ -299,7 +390,7 @@ export default function AdminDashboard() {
   return (
     <div>
       <PageHead
-        title="Submissions"
+        title="Dashboard"
         subtitle={
           <>
             All form submissions across every school. Filter, then export the exact columns you need.
@@ -420,7 +511,11 @@ export default function AdminDashboard() {
           <label>Form</label>
           <select
             value={filters.form_id}
-            onChange={(e) => setFilter("form_id", e.target.value)}
+            onChange={(e) => {
+              // A course choice belongs to one form's field, so it cannot survive
+              // a form change — the new form's options are a different list.
+              setFilters((prev) => ({ ...prev, form_id: e.target.value, course_choice: "" }));
+            }}
           >
             <option value="">All forms</option>
             {selectableForms(forms).map((f) => (
@@ -443,6 +538,27 @@ export default function AdminDashboard() {
             <option value="completed">Completed</option>
           </select>
         </div>
+        {/* Course Choice #1 — an exact match on the form's own Course Choice #1
+            answer, offered only when the selected form asks that question. The
+            options are the answers the rows actually hold under the other
+            filters, so the list can never offer one that selects nothing. */}
+        {courseChoiceOffered && (
+          <div className="filter-group">
+            <label htmlFor="sub-course-choice">Course Choice #1</label>
+            <select
+              id="sub-course-choice"
+              value={filters.course_choice}
+              onChange={(e) => setFilter("course_choice", e.target.value)}
+            >
+              <option value="">All choices</option>
+              {courseChoiceOptions.map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {/* Search replaces the old From/To date range. The box matches any answer
             on the row; the selector beside it narrows the same term to one
             column, so "NC Math" can mean Course choice #1 specifically. The
@@ -538,11 +654,23 @@ export default function AdminDashboard() {
           columns={visibleColumns}
           hiddenBase={hiddenBase}
           valuesByPublicId={valuesByPublicId}
+          valuesByFormId={valuesByFormId}
           fieldMeta={fieldMeta}
+          fieldMetaByFormId={fieldMetaByFormId}
           onOpen={(publicId) => navigate(`/admin/submissions/${publicId}`)}
           submissionPath={(publicId) => `/admin/submissions/${publicId}`}
           edit={edit}
           columnEdit={columnEdit}
+          courseChoice={
+            courseChoiceId || courseChoiceFormIds.length
+              ? { fieldId: courseChoiceId, fieldIdByForm: courseChoiceFields }
+              : undefined
+          }
+          documents={
+            documentsEnabled
+              ? { byPublicId: documentsByPublicId, onOpen: setDocumentsFor }
+              : undefined
+          }
           emptyMessage={
             filters.archived
               ? "No archived submissions match these filters."
@@ -651,6 +779,10 @@ export default function AdminDashboard() {
           </div>
         </div>
       )}
+
+      {/* The documents drawer, opened from a row's Documents button. It reads the
+          submission itself, so the grid only supplies the row's public id. */}
+      <DocumentsDrawer publicId={documentsFor} onClose={() => setDocumentsFor(null)} />
     </div>
   );
 }

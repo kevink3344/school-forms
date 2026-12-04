@@ -917,6 +917,10 @@ export const api = {
   // (the "search in this column" choice); omitting the latter searches every
   // field. Both are applied server-side, so the rows and the grid's values are
   // built from the same filter.
+  //
+  // `answer_field_id` + `answer_value` are the exact-answer filter behind the
+  // dashboard's "Course Choice #1" dropdown. Both are sent or neither: the server
+  // ignores one without the other, because half a filter narrows nothing.
   async listSubmissions(params: {
     school_id?: number;
     form_id?: number;
@@ -925,6 +929,8 @@ export const api = {
     to?: string;
     q?: string;
     q_field_id?: number;
+    answer_field_id?: number;
+    answer_value?: string;
     archived?: boolean;
   } = {}): Promise<SubmissionRow[]> {
     const qs = new URLSearchParams();
@@ -937,9 +943,37 @@ export const api = {
     if (params.q && params.q.trim() && params.q_field_id) {
       qs.set("q_field_id", String(params.q_field_id));
     }
+    if (params.answer_field_id && params.answer_value) {
+      qs.set("answer_field_id", String(params.answer_field_id));
+      qs.set("answer_value", params.answer_value);
+    }
     if (params.archived) qs.set("archived", "1");
     const q = qs.toString();
     return request<SubmissionRow[]>(`/api/submissions${q ? `?${q}` : ""}`, { auth: true });
+  },
+
+  // The distinct answers one field holds across the rows the CURRENT filter
+  // selects — the options behind the "Course Choice #1" dropdown. The answer
+  // filter itself is not sent, so choosing an option does not reduce the list to
+  // that one option.
+  async listSubmissionAnswerValues(params: {
+    form_id: number;
+    field_id: number;
+    school_id?: number;
+    status?: string;
+    q?: string;
+    q_field_id?: number;
+  }): Promise<string[]> {
+    const qs = new URLSearchParams();
+    qs.set("form_id", String(params.form_id));
+    qs.set("field_id", String(params.field_id));
+    if (params.school_id !== undefined) qs.set("school_id", String(params.school_id));
+    if (params.status) qs.set("status", params.status);
+    if (params.q && params.q.trim()) qs.set("q", params.q.trim());
+    if (params.q && params.q.trim() && params.q_field_id) {
+      qs.set("q_field_id", String(params.q_field_id));
+    }
+    return request<string[]>(`/api/submissions/answer-values?${qs.toString()}`, { auth: true });
   },
 
   // How many rows the CURRENT filter puts on each side of the archive line, so
@@ -1306,6 +1340,8 @@ export const api = {
     status?: string;
     q?: string;
     q_field_id?: number;
+    answer_field_id?: number;
+    answer_value?: string;
   }): Promise<ExportPreview> {
     const qs = new URLSearchParams({ form_id: String(params.form_id) });
     if (params.school_id !== undefined) qs.set("school_id", String(params.school_id));
@@ -1313,6 +1349,10 @@ export const api = {
     if (params.q && params.q.trim()) qs.set("q", params.q.trim());
     if (params.q && params.q.trim() && params.q_field_id) {
       qs.set("q_field_id", String(params.q_field_id));
+    }
+    if (params.answer_field_id && params.answer_value) {
+      qs.set("answer_field_id", String(params.answer_field_id));
+      qs.set("answer_value", params.answer_value);
     }
     return request<ExportPreview>(`/api/export/preview?${qs.toString()}`, { auth: true });
   },

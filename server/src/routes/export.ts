@@ -67,6 +67,14 @@ exportRouter.get("/preview", requireAuth, requireRoles("staff", "cdm_contact", "
     const qFieldId =
       q && columns.some((c) => c.field_id === rawQFieldId) ? rawQFieldId : null;
 
+    // The exact-answer filter, authorized against the same visible columns. Both
+    // halves are required; one alone narrows nothing.
+    const rawAnswerFieldId = req.query.answer_field_id ? Number(req.query.answer_field_id) : NaN;
+    const answerValue = req.query.answer_value ? String(req.query.answer_value).slice(0, 500) : "";
+    const answerFieldId = columns.some((c) => c.field_id === rawAnswerFieldId)
+      ? rawAnswerFieldId
+      : null;
+
     const submissions = await listSubmissions({
       organizationId: req.user!.organization_id,
       schoolId,
@@ -74,6 +82,8 @@ exportRouter.get("/preview", requireAuth, requireRoles("staff", "cdm_contact", "
       status,
       q,
       qFieldId,
+      answerFieldId,
+      answerValue: answerFieldId ? answerValue : null,
       viewer: req.user!,
     });
     const rows = await buildExportRows(columns, submissions);

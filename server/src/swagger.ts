@@ -1323,6 +1323,37 @@ export function buildSwaggerSpec(req?: Request) {
               description:
                 "Which list to read. `1` or `true` returns only archived submissions; anything else (or omitting it) returns only unarchived ones. See the description above.",
             },
+            {
+              name: "q",
+              in: "query",
+              schema: { type: "string" },
+              required: false,
+              description: "Free-text search over the public id, the school name and every answer.",
+            },
+            {
+              name: "q_field_id",
+              in: "query",
+              schema: { type: "integer" },
+              required: false,
+              description:
+                "Narrows `q` to one form field. Ignored without `q`, and dropped when the caller may not see that field on `form_id`.",
+            },
+            {
+              name: "answer_field_id",
+              in: "query",
+              schema: { type: "integer" },
+              required: false,
+              description:
+                "Exact-answer filter: the form field `answer_value` is matched against. Requires `form_id` and `answer_value`; dropped when the caller may not see the field.",
+            },
+            {
+              name: "answer_value",
+              in: "query",
+              schema: { type: "string" },
+              required: false,
+              description:
+                "Exact-answer filter: the answer a row must hold in `answer_field_id`. An exact match, not a LIKE — \"NC Math\" does not select \"NC Math 2\". A checkbox answer matches when the option is one of its selections.",
+            },
           ],
           responses: {
             "200": {
@@ -1438,6 +1469,22 @@ export function buildSwaggerSpec(req?: Request) {
             { name: "form_id", in: "query", required: true, schema: { type: "integer" } },
             { name: "school_id", in: "query", schema: { type: "integer" }, required: false },
             { name: "status", in: "query", schema: { type: "string" }, required: false },
+            { name: "q", in: "query", schema: { type: "string" }, required: false },
+            { name: "q_field_id", in: "query", schema: { type: "integer" }, required: false },
+            {
+              name: "answer_field_id",
+              in: "query",
+              schema: { type: "integer" },
+              required: false,
+              description: "Exact-answer filter, as on `GET /api/submissions`; requires `answer_value`.",
+            },
+            {
+              name: "answer_value",
+              in: "query",
+              schema: { type: "string" },
+              required: false,
+              description: "Exact-answer filter, as on `GET /api/submissions`.",
+            },
           ],
           responses: {
             "200": {
@@ -2326,6 +2373,38 @@ export function buildSwaggerSpec(req?: Request) {
               },
             },
             "401": { description: "Not authenticated" },
+          },
+        },
+      },
+      "/api/submissions/answer-values": {
+        get: {
+          tags: ["Submissions"],
+          summary: "The distinct answers one field holds under the current filter",
+          description:
+            "Returns a string array of the distinct answers `field_id` holds across the submissions the same filters as `GET /api/submissions` select — the option list behind the dashboard's \"Course Choice #1\" dropdown.\n\n" +
+            "The options come from the answers themselves, so one nobody chose is never offered and a free-text answer still appears. A checkbox answer contributes each of its selections.\n\n" +
+            "Both sides of the archive line are read: the dropdown is a chooser, not a view, so an archived submission's answer stays selectable while the Archive view is open. The `answer_field_id` / `answer_value` filter is ignored here — narrowing the list to the chosen answer would leave it as the only option.",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [
+            { name: "form_id", in: "query", schema: { type: "integer" }, required: true },
+            { name: "field_id", in: "query", schema: { type: "integer" }, required: true },
+            { name: "school_id", in: "query", schema: { type: "integer" }, required: false },
+            { name: "status", in: "query", schema: { type: "string" }, required: false },
+            { name: "q", in: "query", schema: { type: "string" }, required: false },
+            { name: "q_field_id", in: "query", schema: { type: "integer" }, required: false },
+          ],
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": {
+                  schema: { type: "array", items: { type: "string" } },
+                },
+              },
+            },
+            "400": { description: "`form_id` or `field_id` missing" },
+            "401": { description: "Not authenticated" },
+            "403": { description: "The field is not visible to the caller on that form" },
           },
         },
       },

@@ -9,7 +9,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Check, FileText, Pencil, Trash2, X } from "lucide-react";
-import type { ExportColumn, FormField, SubmissionRow } from "../types";
+import type { DocumentRow, ExportColumn, FormField, SubmissionRow } from "../types";
+import { api } from "../lib/api";
+import { documentSummary } from "../lib/documents";
 import { StatusBadge } from "./layout";
 import { renderEditor, renderValue, toStr, displayValue, type AnswerValue } from "./FieldValue";
 import type { ColumnEditApi } from "../lib/useColumnEdit";
@@ -99,6 +101,104 @@ export const GRID_BASE_COLUMNS: { key: string; label: string }[] = [
 ];
 
 /**
+ * The form field whose answers the dashboard's "Course Choice #1" column shows,
+ * matched on the field's label.
+ *
+ * A LABEL match is deliberate: the column is a dashboard affordance for one
+ * known question, not a second column picker, so it has to find that question on
+ * any form that asks it rather than being configured per form. The match is
+ * case- and punctuation-insensitive so "Course choice #1", "Course Choice 1" and
+ * "Course Choice #1 " all count. A form without the question simply has no such
+ * column.
+ */
+const COURSE_CHOICE_LABEL = /^course\s*choice\s*#?\s*1$/i;
+
+export function courseChoiceFieldId(columns: Pick<ExportColumn, "key" | "label">[]): number {
+  const match = columns.find((c) => COURSE_CHOICE_LABEL.test(c.label.trim()));
+  return match ? fieldIdFromKey(match.key) : 0;
+}
+
+// The Course Choice #1 field of a form the caller has not loaded columns for —
+// the "All forms" case, where the dropdown's options are gathered from every
+// form that asks the question. The field id is per form, so each form's own id
+// has to be resolved before its answers can be read.
+//
+// Reads the export preview rather than the form, because that is the endpoint
+// that carries the label for every role (GET /api/forms/:id is admin-only).
+export function useCourseChoiceFields(formIds: number[]): Map<number, number> {
+  // Keyed on the ids themselves, not the array identity: the caller rebuilds it
+  // on every render, and a new array would restart the request forever.
+  const key = formIds.join(",");
+  const [fields, setFields] = useState<Map<number, number>>(new Map());
+  useEffect(() => {
+    const ids = key ? key.split(",").map(Number) : [];
+    if (!ids.length) {
+      setFields(new Map());
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      ids.map((id) =>
+        api
+          .exportPreview({ form_id: id })
+          .then((preview): [number, number] => [id, courseChoiceFieldId(preview.columns)])
+          .catch((): [number, number] => [id, 0])
+      )
+    ).then((pairs) => {
+      if (!cancelled) setFields(new Map(pairs));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [key]);
+  return fields;
+}
+
+/**
+ * The documents each submission holds, keyed by public id — the list under the
+ * grid's Documents button ("Math I (Met), Spanish I (Not Met)").
+ *
+ * `enabled` is the caller's Documents verdict (useDocumentsEnabled). When it is
+ * false the hook makes no request at all and returns an empty map, so a role
+ * with Documents turned off pays nothing for a column it cannot see.
+ *
+ * Read once per page rather than per row: GET /api/documents is already scoped
+ * to the caller's school and organization, and it is the same list the Documents
+ * page shows — so this cannot surface a document the caller could not open.
+ * A failed read leaves the map empty, which renders as "no documents" under the
+ * button; the drawer still re-reads the submission itself when opened.
+ */
+export function useSubmissionDocuments(enabled: boolean): Map<string, DocumentRow[]> {
+  const [byPublicId, setByPublicId] = useState<Map<string, DocumentRow[]>>(new Map());
+  useEffect(() => {
+    if (!enabled) {
+      setByPublicId(new Map());
+      return;
+    }
+    let cancelled = false;
+    api
+      .listDocuments()
+      .then((rows) => {
+        if (cancelled) return;
+        const next = new Map<string, DocumentRow[]>();
+        for (const row of rows) {
+          const list = next.get(row.public_id) ?? [];
+          list.push(row);
+          next.set(row.public_id, list);
+        }
+        setByPublicId(next);
+      })
+      .catch(() => {
+        if (!cancelled) setByPublicId(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
+  return byPublicId;
+}
+
+/**
  * The one column that cannot be removed: the row's name and its link to the
  * submission, and the frozen column on desktop.
  */
@@ -143,6 +243,8 @@ export default function SubmissionsGrid({
   columns,
   valuesByPublicId,
   fieldMeta,
+  valuesByFormId,
+  fieldMetaByFormId,
   onOpen,
   submissionPath,
   edit,
@@ -169,11 +271,29 @@ export default function SubmissionsGrid({
    * its single-cell editing without knowing this mode exists.
    */
   columnEdit,
+  /**
+   * Supplying this adds the "Course Choice #1" column, immediately left of
+   * Actions, whose header is a dropdown of the distinct answers the rows hold.
+   * Omitted means no such column — which is how the staff queue stays exactly as
+   * it was, and how a form that does not ask the question renders nothing.
+   */
+  courseChoice,
+  /**
+   * Supplying this names the row's primary action "Documents" and opens the
+   * documents drawer beside the grid instead of navigating away. Omitted means
+   * the action keeps its old "Review" behaviour, which is how the Reports page
+   * (which has no documents drawer) is left exactly as it was.
+   */
+  documents,
 }: {
   rows: SubmissionRow[];
   columns: ExportColumn[];
   valuesByPublicId: Map<string, Record<string, unknown>>;
   fieldMeta: Map<number, FormField>;
+  /** Per-form values, so the Course Choice column can resolve with "All forms". */
+  valuesByFormId?: Map<number, Map<string, Record<string, unknown>>>;
+  /** Per-form field definitions, the companion to `valuesByFormId`. */
+  fieldMetaByFormId?: Map<number, Map<number, FormField>>;
   onOpen: (publicId: string) => void;
   /** Builds the detail-page URL for a submission's row link. */
   submissionPath: (publicId: string) => string;
@@ -185,6 +305,33 @@ export default function SubmissionsGrid({
   onDelete?: (publicId: string) => void;
   /** Adds the bulk column editor to staff-only headers when supplied. */
   columnEdit?: ColumnEditApi;
+  /**
+   * Supplying this adds the "Course Choice #1" column, immediately left of
+   * Actions, showing each row's Course Choice #1 answer. Omitted means no such
+   * column — which is how the staff queue stays exactly as it was.
+   */
+  courseChoice?: {
+    /**
+     * The field id for the selected form, or 0. With "All forms" it is 0 and the
+     * id is resolved per row from `fieldIdByForm` instead.
+     */
+    fieldId: number;
+    /**
+     * Each form's Course Choice field id, for the "All forms" view where the
+     * rows come from several forms and no single id applies to all of them.
+     */
+    fieldIdByForm?: Map<number, number>;
+  };
+  /**
+   * The Documents action: what each submission holds (for the list under the
+   * button) and what clicking it does.
+   */
+  documents?: {
+    /** Documents per submission public id, from useSubmissionDocuments. */
+    byPublicId: Map<string, DocumentRow[]>;
+    /** Open the documents drawer for this submission. */
+    onOpen: (publicId: string) => void;
+  };
 }) {
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
   const topScrollRef = useRef<HTMLDivElement | null>(null);
@@ -257,20 +404,34 @@ export default function SubmissionsGrid({
                 </th>
               ))}
               {!hiddenBase.has(BASE_KEYS.actions) && (
-                /* The width follows the number of buttons in the cell. A
-                   destructive action makes it two, and a declared width that is
-                   narrower than nowrap content does not shrink it — the column
-                   wins and the grid just scrolls further, so the header would
-                   stop describing the cell it heads. 178 leaves the ~164px of
-                   real content slack rather than a zero-slack box, where
-                   sub-pixel rounding pushes a button out of its own cell. */
-                <th style={{ width: onDelete ? 178 : 120 }}>Actions</th>
+                <>
+                  {/* Course Choice #1, immediately left of Actions. It renders
+                      even with "All forms" selected — the column keeps its place
+                      under its header and is blank there, since no single form's
+                      field id applies to every row. */}
+                  {courseChoice && <th>Course Choice #1</th>}
+                  {/* The width follows the number of buttons in the cell. A
+                     destructive action makes it two, and a declared width that is
+                     narrower than nowrap content does not shrink it — the column
+                     wins and the grid just scrolls further, so the header would
+                     stop describing the cell it heads. 178 leaves the ~164px of
+                     real content slack rather than a zero-slack box, where
+                     sub-pixel rounding pushes a button out of its own cell. */}
+                  <th style={{ width: onDelete ? 178 : 120 }}>Actions</th>
+                </>
               )}
             </tr>
           </thead>
           <tbody>
             {rows.map((s) => {
               const rowValues = valuesByPublicId.get(s.public_id);
+              // With "All forms" the single-form map is empty, so the row's own
+              // form supplies its values and its Course Choice field id.
+              const formValues = rowValues ?? valuesByFormId?.get(s.form_id)?.get(s.public_id);
+              const rowMeta = fieldMetaByFormId?.get(s.form_id) ?? fieldMeta;
+              const courseChoiceField = courseChoice
+                ? courseChoice.fieldId || courseChoice.fieldIdByForm?.get(s.form_id) || 0
+                : 0;
               return (
                 <tr key={s.public_id}>
                   {/* The frozen column. `grid-cell-pinned` caps its width so a long
@@ -359,27 +520,54 @@ export default function SubmissionsGrid({
                   })}
 
                   {!hiddenBase.has(BASE_KEYS.actions) && (
-                    <td data-label="Actions" className="grid-cell-actions">
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <button className="badge-button" onClick={() => onOpen(s.public_id)}>
-                          Review
-                        </button>
-                        {/* Only in a view that supplied the handler — i.e. only the
-                            admin Archive view. Deliberately not disabled elsewhere:
-                            a disabled Delete on a live row invites the question
-                            "why can't I?" at every row, forever. */}
-                        {onDelete && (
-                          <button
-                            className="badge-button danger"
-                            onClick={() => onDelete(s.public_id)}
-                            title="Delete this archived submission permanently"
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                            Delete
-                          </button>
-                        )}
-                      </span>
-                    </td>
+                    <>
+                      {courseChoice && (
+                        <td data-label="Course Choice #1" className="grid-field-cell">
+                          {courseChoiceValue(courseChoiceField, formValues, rowMeta)}
+                        </td>
+                      )}
+                      <td data-label="Actions" className="grid-cell-actions">
+                        <div className="grid-actions-inner">
+                          <span className="grid-actions-row">
+                            <button
+                              className="badge-button"
+                              onClick={() =>
+                                documents ? documents.onOpen(s.public_id) : onOpen(s.public_id)
+                              }
+                            >
+                              {documents ? "Documents" : "Review"}
+                            </button>
+                            {/* Only in a view that supplied the handler — i.e. only the
+                                admin Archive view. Deliberately not disabled elsewhere:
+                                a disabled Delete on a live row invites the question
+                                "why can't I?" at every row, forever. */}
+                            {onDelete && (
+                              <button
+                                className="badge-button danger"
+                                onClick={() => onDelete(s.public_id)}
+                                title="Delete this archived submission permanently"
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                                Delete
+                              </button>
+                            )}
+                          </span>
+                          {/* The row's documents, comma-delimited, so a staff member
+                              can see what exists without opening the drawer. Only
+                              rows that HAVE documents get a line — an empty one
+                              under every row would be noise, and the drawer says
+                              "no documents yet" when it is opened. */}
+                          {documents && (
+                            <span
+                              className="grid-doc-summary"
+                              title={documentSummary(documents.byPublicId.get(s.public_id) ?? [])}
+                            >
+                              {documentSummary(documents.byPublicId.get(s.public_id) ?? [])}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </>
                   )}
                 </tr>
               );
@@ -389,6 +577,27 @@ export default function SubmissionsGrid({
       </div>
     </div>
   );
+}
+
+// ---------------------------------------------------------------------------
+// The "Course Choice #1" cell.
+//
+// The field id comes from the SELECTED form's fields, so with "All forms" it is
+// 0 — the rows then come from several forms, and no single field id is right for
+// all of them. The cell is then blank rather than absent, so the column keeps its
+// place under its header. The filter itself lives in the page's filter bar, not
+// here: the column only SHOWS the answer.
+//
+// The value renders from the row, because the export preview always carries every
+// column's value whatever subset the grid displays.
+// ---------------------------------------------------------------------------
+function courseChoiceValue(
+  fieldId: number,
+  values: Record<string, unknown> | undefined,
+  fieldMeta: Map<number, FormField>
+): ReactNode {
+  if (!fieldId) return "";
+  return renderValue(values?.[`field_${fieldId}`] ?? null, fieldMeta.get(fieldId)?.type);
 }
 
 // ---------------------------------------------------------------------------

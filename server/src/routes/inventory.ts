@@ -90,6 +90,9 @@ export const ROUTES: RouteEntry[] = [
   // like the rest of this router — the row is org- and school-gated at the
   // handler, so "staff" here means "staff or admin".
   { method: "get", path: "/api/submissions/archive/counts", auth: "staff", tags: "Submissions" },
+  // The dashboard's "Course Choice #1" dropdown options. Two-segment for the same
+  // reason as `counts`: it must never be captured by the `{publicId}` route.
+  { method: "get", path: "/api/submissions/answer-values", auth: "staff", tags: "Submissions" },
   { method: "post", path: "/api/submissions/{publicId}/archive", auth: "staff", tags: "Submissions" },
   { method: "post", path: "/api/submissions/{publicId}/restore", auth: "staff", tags: "Submissions" },
   // The one admin-only submission action: DELETE destroys the row, and it will

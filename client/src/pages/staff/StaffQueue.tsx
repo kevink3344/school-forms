@@ -8,7 +8,9 @@ import { PageHead } from "../../components/layout";
 import { Toggle } from "../../components/Toggle";
 import ExportModal from "../../components/ExportModal";
 import ColumnsDrawer from "../../components/ColumnsDrawer";
-import SubmissionsGrid, { ColumnEditBar } from "../../components/SubmissionsGrid";
+import SubmissionsGrid, { ColumnEditBar, useSubmissionDocuments } from "../../components/SubmissionsGrid";
+import { DocumentsDrawer } from "../../components/DocumentsDrawer";
+import { useDocumentsEnabled } from "../../lib/useDocumentsEnabled";
 import { useSubmissionGrid } from "../../lib/useSubmissionGrid";
 import { formLabel, selectableForms } from "../../lib/forms";
 import { ARCHIVE_TOGGLE_LABEL, archivedMatches, submissionNoun } from "../../lib/archive";
@@ -291,6 +293,12 @@ export default function StaffQueue() {
 
   const openSubmission = (publicId: string) => navigate(`/staff/${publicId}`);
 
+  // Documents in place, so viewing them does not cost the staff member their
+  // place in the filtered queue. Same gate and same list as the detail page.
+  const [documentsFor, setDocumentsFor] = useState<string | null>(null);
+  const documentsEnabled = useDocumentsEnabled(user?.role);
+  const documentsByPublicId = useSubmissionDocuments(documentsEnabled);
+
   // Both loads re-run, because the error box replaces the grid and the archive
   // strip together — one retry should restore the whole page, not half of it.
   const retryLoad = () => setReloadKey((k) => k + 1);
@@ -469,6 +477,11 @@ export default function StaffQueue() {
           submissionPath={(publicId) => `/staff/${publicId}`}
           edit={edit}
           columnEdit={columnEdit}
+          documents={
+            documentsEnabled
+              ? { byPublicId: documentsByPublicId, onOpen: setDocumentsFor }
+              : undefined
+          }
           emptyMessage={
             showArchived
               ? "No archived submissions match these filters."
@@ -560,6 +573,8 @@ export default function StaffQueue() {
         forms={forms}
         isStaff
       />
+
+      <DocumentsDrawer publicId={documentsFor} onClose={() => setDocumentsFor(null)} />
     </div>
   );
 }

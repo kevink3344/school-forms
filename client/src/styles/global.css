@@ -460,6 +460,21 @@ p { margin: 0; }
 }
 .doc-copy-btn:hover { border-color: var(--accent); color: var(--accent-strong); }
 
+/* ===== Documents action in the Submissions grid =====
+   The row's primary action ("Documents") with the submission's document names
+   listed underneath it, so staff can see what exists without opening the drawer.
+   The cell is `nowrap` on desktop (see the grid's single-line rule), so the name
+   list truncates rather than wrapping a row taller than its neighbours; the full
+   list is in the element's `title`. */
+.grid-actions-inner { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.grid-actions-row { display: inline-flex; align-items: center; gap: 6px; }
+.grid-doc-summary {
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 0.6875rem; color: var(--text-muted); line-height: 1.4;
+}
+.grid-doc-summary:empty { display: none; }
+
+
 /* ===== Document name panel (form designer, document-naming.md §5.3) =====
    Token chips insert at the caret, so the admin never types a brace. */
 .doc-token-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
@@ -1231,8 +1246,15 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
 .modal-foot .spacer { flex: 1; }
 
 /* Right slide-out drawer (Export) */
+/* Starts BELOW the banner and sits under it (z-index 100 vs the banner's 201),
+   for the same reason the sidebar overlay does: the banner's comment says it is
+   kept above the open drawer so the hamburger stays clickable. That only works
+   if the drawer does not reach up into the banner — at `inset: 0` it did, so the
+   drawer's top-right Close button was painted underneath the banner and could
+   not be clicked at all. The dimmed backdrop still covers the whole viewport, so
+   the page behind reads as inert. */
 .drawer-overlay {
-  position: fixed; inset: 0; background: rgba(13,47,79,0.45);
+  position: fixed; inset: var(--banner-h) 0 0 0; background: rgba(13,47,79,0.45);
   display: none; justify-content: flex-end; z-index: 100;
 }
 .drawer-overlay.open { display: flex; }
@@ -1255,6 +1277,24 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
 /* PDF viewer (inline preview of a generated Google Doc) */
 .drawer-pdf { width: min(720px, 100vw); }
 .drawer-body-pdf { padding: 16px; display: flex; flex-direction: column; overflow: hidden; }
+/* ===== Documents drawer (the Generate Document panel, beside the grid) =====
+   Declared AFTER `.drawer`, which it shares a class with: both selectors are one
+   class, so source order decides which width wins. Placed above it, the base
+   560px would silently override this one. */
+.drawer-documents { width: min(760px, 100vw); }
+/* The drawer head carries a title AND the submission it belongs to, so the
+   heading block stacks rather than sitting on one line with the close button. */
+.drawer-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.drawer-sub {
+  font-size: 0.75rem; color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* The comma-delimited list, repeated under the panel as a one-line summary. */
+.documents-drawer-summary {
+  display: flex; align-items: flex-start; gap: 6px; margin: 14px 0 0;
+  font-size: 0.75rem; color: var(--text-muted); line-height: 1.5;
+}
+.documents-drawer-summary svg { flex: 0 0 auto; margin-top: 2px; }
 .pdf-drawer-section { margin-top: 16px; display: flex; flex-direction: column; }
 .pdf-drawer-heading {
   font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;

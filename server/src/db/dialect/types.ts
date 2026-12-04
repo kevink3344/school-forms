@@ -212,4 +212,22 @@ export interface Dialect {
    * declares nothing.
    */
   submissionSchoolNameSubquery(): string;
+
+  /**
+   * A table-valued expression that yields one row per ANSWER OPTION held in a
+   * `submission_values` row, with the option text in a column named `value`.
+   *
+   * The dashboard's "Course Choice #1" dropdown lists the distinct answers a
+   * field holds. A single-choice answer is one option; a checkbox answer is a
+   * stored JSON array, and each of its elements is an option in its own right.
+   * SQL Server splits the stored text with `CROSS APPLY STRING_SPLIT`, libSQL
+   * with `json_each` — neither is portable, which is why this is a dialect
+   * method rather than shared text.
+   *
+   * `column` is a SQL fragment the caller owns (a column reference), never user
+   * input. The caller must filter out empty strings itself: `STRING_SPLIT`
+   * returns them, and the quote characters the split leaves behind are empty
+   * once the surrounding text is removed.
+   */
+  answerOptionRows(column: string): string;
 }

@@ -870,6 +870,17 @@ export const tursoDialect: Dialect = {
       `      LIMIT 1)`
     );
   },
+
+  answerOptionRows(column) {
+    // The libSQL half of the "Course Choice #1" dropdown's option list.
+    //
+    // `json_each` walks a stored JSON array and yields one row per element, with
+    // the element text in `value` — the same column name the SQL Server half
+    // produces, so the caller's query is identical on both engines. A plain
+    // single-choice answer is not JSON, so it is wrapped in an array first and
+    // comes back whole.
+    return `JOIN json_each(CASE WHEN json_valid(${column}) THEN ${column} ELSE json_array(${column}) END) AS o`;
+  },
 };
 
 // Re-exported so the migration script can create the schema without going

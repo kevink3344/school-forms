@@ -2046,6 +2046,14 @@ export interface SubmissionListFilters {
   // meaningful with `q`; it is what lets staff search "NC Math" against Course
   // choice #1 alone instead of every answer on the row.
   qFieldId?: number | null;
+  // One exact answer value a row must hold in `answerFieldId` — the dashboard's
+  // "Course Choice #1" dropdown. An exact match rather than a LIKE: the options
+  // come from the answers themselves, so "NC Math" must not also select
+  // "NC Math 2". Null / omitted means "no narrowing".
+  answerValue?: string | null;
+  // The field `answerValue` is matched against. Authorized by the route against
+  // the caller's visible columns before it gets here, the same way `qFieldId` is.
+  answerFieldId?: number | null;
   // The viewer, so the private-form rule narrows the rows (docs/plans/public-
   // private-forms.md §7.2). ★ It lives HERE, in the shared filter object, rather
   // than in the list handler alone: `submissionArchiveCounts` reads the same
@@ -2100,6 +2108,22 @@ function buildSubmissionFilters(params: SubmissionListFilters): {
     const vis = formVisibilityClause(params.viewer, "f");
     clauses.push(vis.sql);
     Object.assign(p, vis.params);
+  }
+  // An exact answer match, AND-ed with every other filter. A collection answer
+  // (checkbox) is stored as a JSON array, so the quoted option is matched as a
+  // substring of that text — `"NC Math"` cannot match `"NC Math 2"` because the
+  // closing quote is part of the pattern.
+  if (params.answerFieldId && params.answerValue) {
+    clauses.push(
+      `EXISTS (SELECT 1 FROM dbo.submission_values sva` +
+        ` WHERE sva.submission_id = s.id` +
+        ` AND sva.field_id = @answerFieldId` +
+        ` AND (sva.value = @answerValue` +
+        ` OR CAST(sva.value AS NVARCHAR(MAX)) LIKE @answerValuePattern ESCAPE '\\'))`
+    );
+    p.answerFieldId = params.answerFieldId;
+    p.answerValue = params.answerValue;
+    p.answerValuePattern = `%"${params.answerValue.replace(/[\\%_\[]/g, (m) => `\\${m}`)}"%`;
   }
   if (params.q && params.q.trim()) {
     // Escape LIKE wildcards so a literal `%` or `_` in the search term matches
@@ -2293,6 +2317,55 @@ export async function submissionArchiveCounts(
     active: Number(rows[0]?.active_count ?? 0),
     archived: Number(rows[0]?.archived_count ?? 0),
   };
+}
+
+/**
+ * The distinct answers a form field holds across the submissions the CURRENT
+ * filter selects — the option list for the dashboard's "Course Choice #1"
+ * dropdown.
+ *
+ * Built from `buildSubmissionFilters` for the same reason `submissionArchiveCounts`
+ * is: an option that selects nothing is a dead end in the UI, so the list has to
+ * describe the rows the grid is actually showing. The caller passes the filter
+ * WITHOUT `answerFieldId`, so the dropdown keeps every option while one of them
+ * is chosen.
+ *
+ * Both sides of the archive line are read, deliberately: the dropdown is a
+ * chooser, not a view. Narrowing it to the active list would make an archived
+ * submission's course unselectable while the Archive view is open — the one view
+ * where those rows are meant to be found.
+ *
+ * A collection answer (checkbox) is stored as a JSON array, so each of its
+ * elements is an option in its own right. The array is split by the dialect
+ * (`answerOptionRows`) rather than in JS, so the database does the distinct-ing
+ * and the result is already ordered and deduplicated.
+ *
+ * The split leaves the surrounding punctuation behind — `[`, `,` and `]` from a
+ * JSON array, and empty strings between adjacent quotes — and those are dropped
+ * by the `o.value <> ''` test. A plain single-choice answer is not JSON and
+ * comes back whole.
+ */
+export async function listSubmissionAnswerValues(
+  params: SubmissionListFilters & { fieldId: number }
+): Promise<string[]> {
+  const { clauses, p } = buildSubmissionFilters(params);
+  // The field id travels in the SQL as a bound parameter, like every other value
+  // the filter carries — never interpolated.
+  clauses.push("sva.field_id = @answerValueFieldId");
+  p.answerValueFieldId = params.fieldId;
+  const rows = await execute<{ answer_option: string }>(
+    `SELECT DISTINCT o.value AS answer_option
+     FROM dbo.submission_values sva
+     JOIN dbo.submissions s ON s.id = sva.submission_id
+     JOIN dbo.forms f ON f.id = s.form_id
+     LEFT JOIN dbo.schools sch ON sch.id = s.school_id
+     ${dialect().answerOptionRows("sva.value")}
+     WHERE ${clauses.join(" AND ")}
+       AND o.value <> ''
+     ORDER BY o.value`,
+    p
+  );
+  return rows.map((r) => String(r.answer_option));
 }
 
 // Fetch a submission by its public id. When an organizationId is provided, the
