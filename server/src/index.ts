@@ -38,7 +38,39 @@ app.set("trust proxy", 1);
 // -----------------------------------------------------------------------------
 // Middleware
 // -----------------------------------------------------------------------------
-app.use(helmet());
+// -----------------------------------------------------------------------------
+// Security headers.
+//
+// ★ `helmet()`'s defaults are tuned for a JSON API, and they break the app two
+// ways once the same process also serves the built client (below):
+//
+//   - `frame-ancestors 'self'` + `X-Frame-Options: SAMEORIGIN` mean the app
+//     shell cannot be framed by ANOTHER origin. That is exactly what the
+//     sandbox does: the Azure Web App is framed by the portal's sandbox host,
+//     so the whole page renders as Chrome's "This content is blocked" card.
+//   - `default-src 'self'` without a `frame-src` blocks the `blob:` PDFs the
+//     Print All sheet renders, so every page of the printout says "blocked".
+//
+// `frame-ancestors` is therefore removed rather than widened to one host: the
+// sandbox host is per-deployment, and the app already relies on its own auth
+// (bearer token + httpOnly refresh cookie) rather than on framing for safety.
+// API responses keep every other default. `frame-src blob:` is what the print
+// sheet needs; `object-src 'none'` stays, since nothing here uses <object>.
+// -----------------------------------------------------------------------------
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+        "frame-ancestors": null,
+        "frame-src": ["'self'", "blob:"],
+      },
+    },
+    // The CSP directive above is the modern control; this legacy header would
+    // still block the sandbox frame on its own, so it goes too.
+    frameguard: false,
+  })
+);
 app.use(
   cors({
     origin: env.clientUrl,
