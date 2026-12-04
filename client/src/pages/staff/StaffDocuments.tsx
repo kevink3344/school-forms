@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, FileText, RefreshCw, X } from "lucide-react";
+import { ExternalLink, FileText, Printer, RefreshCw, X } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import type { DocumentRow } from "../../types";
 import { PageHead } from "../../components/layout";
 import { PdfViewer } from "../../components/PdfViewer";
+import { PrintAllSheet } from "../../components/PrintAllSheet";
 import { CopyPathButton } from "../../components/CopyPathButton";
 import { useAuth } from "../../context/AuthContext";
 
@@ -31,9 +32,10 @@ export default function StaffDocuments() {
   const submissionHref = (publicId: string) =>
     user?.role === "admin" ? `/admin/submissions/${publicId}` : `/staff/${publicId}`;
   const [rows, setRows] = useState<DocumentRow[]>([]);
-  // Which tab is showing. "Completed" is the default: it is the outcome staff
-  // come here to check, and a Pending row is transient by definition.
-  const [tab, setTab] = useState<"pending" | "completed">("completed");
+  // Which tab is showing. "Pending" is the default: it is the work still
+  // outstanding, and a staff member opening this page is usually here to clear
+  // it. Completed is one click away and carries its own count.
+  const [tab, setTab] = useState<"pending" | "completed">("pending");
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<DocumentRow | null>(null);
   const [regenerating, setRegenerating] = useState(false);
@@ -46,6 +48,8 @@ export default function StaffDocuments() {
   // Bumped after a regenerate so the inline PDF preview re-fetches the freshly
   // generated snapshot.
   const [pdfRefreshKey, setPdfRefreshKey] = useState(0);
+  // Print All — the Completed tab's documents, on one printable sheet.
+  const [printOpen, setPrintOpen] = useState(false);
 
   const load = () => {
     setLoading(true);
@@ -72,6 +76,10 @@ export default function StaffDocuments() {
   // has used up its one shot (docs/plans/google-doc.md §16.2 R11), and asking the
   // server for it would just collect a 403 per row.
   const generatableRows = pendingRows.filter((d) => !d.document_id && d.status === "Pending");
+  // What Print All prints: every completed row that actually has a Drive file.
+  // A Completed row without one has nothing to print, and including it would
+  // put an empty page in the middle of the packet.
+  const printableRows = completedRows.filter((d) => !!d.document_id);
 
   /**
    * Generate every Pending row, ONE AT A TIME.
@@ -173,6 +181,28 @@ export default function StaffDocuments() {
               >
                 <FileText size={14} />
                 {bulk ? `Generating ${bulk.done} of ${bulk.total}…` : "Generate all"}
+              </button>
+            )}
+            {/* Print All — the Completed tab's documents on one printable sheet,
+                so the browser's print dialog can send them to a printer or save
+                them as a PDF in a single job. Only on Completed: a Pending row
+                has no document yet, and the button would print a shorter list
+                than the tab implies. Disabled when there is nothing to print. */}
+            {tab === "completed" && (
+              <button
+                className="secondary-button"
+                onClick={() => setPrintOpen(true)}
+                disabled={printableRows.length === 0}
+                title={
+                  printableRows.length === 0
+                    ? "No completed documents to print"
+                    : `Print all ${printableRows.length} completed document${
+                        printableRows.length === 1 ? "" : "s"
+                      }`
+                }
+              >
+                <Printer size={14} />
+                Print All
               </button>
             )}
             <button className="primary-button" onClick={load} disabled={bulk !== null}>
@@ -482,6 +512,10 @@ export default function StaffDocuments() {
             </div>
           </div>
         </div>
+      )}
+      {/* Print All — the Completed tab's documents on one printable sheet. */}
+      {printOpen && (
+        <PrintAllSheet documents={printableRows} onClose={() => setPrintOpen(false)} />
       )}
     </div>
   );

@@ -28,3 +28,49 @@ export function documentSummary(
 ): string {
   return documents.map(documentSummaryLabel).join(", ");
 }
+
+/**
+ * Completed documents grouped into one packet per student, for Print All.
+ *
+ * A student's documents are printed together and in a stable order (school, then
+ * name, then the course title), so a stack of printouts can be handed out
+ * student by student rather than interleaved across the whole school. The
+ * submission's public id is the grouping key: one submission is one student's
+ * set of forms, and two students can share a name.
+ *
+ * Only rows that HAVE a document are returned — a row with no Drive file has
+ * nothing to print, and a blank page in the middle of a packet is worse than
+ * leaving it out.
+ */
+export interface DocumentPacket {
+  publicId: string;
+  studentName: string;
+  schoolName: string | null;
+  documents: DocumentRow[];
+}
+
+export function documentPackets(documents: DocumentRow[]): DocumentPacket[] {
+  const bySubmission = new Map<string, DocumentPacket>();
+  for (const doc of documents) {
+    if (!doc.document_id) continue;
+    const packet = bySubmission.get(doc.public_id) ?? {
+      publicId: doc.public_id,
+      studentName: doc.student_name || "Unnamed submission",
+      schoolName: doc.school_name,
+      documents: [],
+    };
+    packet.documents.push(doc);
+    bySubmission.set(doc.public_id, packet);
+  }
+  const packets = [...bySubmission.values()];
+  for (const p of packets) {
+    p.documents.sort((a, b) => (a.course_title ?? "").localeCompare(b.course_title ?? ""));
+  }
+  packets.sort(
+    (a, b) =>
+      (a.schoolName ?? "").localeCompare(b.schoolName ?? "") ||
+      a.studentName.localeCompare(b.studentName) ||
+      a.publicId.localeCompare(b.publicId)
+  );
+  return packets;
+}

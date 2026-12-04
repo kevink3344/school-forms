@@ -436,7 +436,24 @@ documentsRouter.get("/:id/pdf", requireAuthForPdf, requireRoles("staff", "cdm_co
       return;
     }
 
-    const pdf = await getDocumentPdf(doc.document_id);
+    const pdf = await getDocumentPdf(doc.document_id).catch((err: unknown) => {
+      // A row can outlive its Drive file (deleted from Drive by hand, or a
+      // generation that recorded an id it never finished writing). The PDF
+      // endpoint is the one place every viewer reads a document through, so say
+      // WHICH document is gone rather than letting the generic handler answer
+      // 500 "File not found: <drive id>" — an operator cannot act on that id.
+      const message = err instanceof Error ? err.message : "";
+      if (/File not found/i.test(message)) {
+        res.status(404).json({
+          error: `This document's Google Doc no longer exists in Drive${
+            doc.file_name ? ` (${doc.file_name})` : ""
+          }.`,
+        });
+        return null;
+      }
+      throw err;
+    });
+    if (!pdf) return;
 
     const filename = `${(doc.student_name || `document-${dbId}`).replace(/[^\w\-. ]+/g, "_")}.pdf`;
     res.setHeader("Content-Type", "application/pdf");
