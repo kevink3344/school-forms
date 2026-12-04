@@ -5,6 +5,8 @@ import {
   withDuplicateSuffix,
   sanitizeFileName,
   formatNameDate,
+  formatGeneratedStamp,
+  schoolYearFor,
   DOC_NAME_TOKENS,
   type NameContext,
 } from "./document-name.js";
@@ -52,8 +54,11 @@ describe("renderDocumentName", () => {
   });
 
   it("renders every documented token", () => {
+    // `{Generated}` is the one token that describes the generation, so it needs
+    // a generation time; every other token reads from the submission.
+    const full = { ...ctx, generatedAt: new Date(2026, 11, 4, 17, 3, 0) };
     for (const token of DOC_NAME_TOKENS) {
-      const { name, unknown } = renderDocumentName(`{${token}}`, ctx);
+      const { name, unknown } = renderDocumentName(`{${token}}`, full);
       expect(unknown, token).toEqual([]);
       expect(name, token).not.toBe("");
     }
@@ -84,8 +89,19 @@ describe("renderDocumentName", () => {
 
   it("strips characters Drive refuses", () => {
     expect(renderDocumentName("{Student Name}", { ...ctx, studentName: "Amy/Ander:son" }).name).toBe(
-      "AmyAnderson"
+      "AmyAnder:son"
     );
+  });
+
+  it("keeps the colon a token is formatted with, but not one the template types", () => {
+    // `:` is legal in a Drive name and is what `{Generated}` is built from, so a
+    // token value keeps it; a literal `:` in the template is still cleaned, as
+    // it always was.
+    const at = new Date(2026, 11, 4, 17, 3, 0);
+    expect(renderDocumentName("{Generated}", { ...ctx, generatedAt: at }).name).toBe(
+      "12.04.26 5:03PM"
+    );
+    expect(renderDocumentName("Name: {Student Name}", ctx).name).toBe("Name Amy Anderson");
   });
 });
 
@@ -109,6 +125,52 @@ describe("withDuplicateSuffix (decision D4)", () => {
   it("appends -2, -3, … so the name sorts next to the original", () => {
     expect(withDuplicateSuffix("Amy Anderson-Met", 2)).toBe("Amy Anderson-Met-2");
     expect(withDuplicateSuffix("Amy Anderson-Met", 3)).toBe("Amy Anderson-Met-3");
+  });
+});
+
+describe("formatGeneratedStamp", () => {
+  it("is MM.DD.YY h:MMAM in LOCAL time", () => {
+    // Built from local parts so the assertion holds in any timezone: the stamp
+    // is what the person reading the folder sees on their own clock.
+    const d = new Date(2026, 11, 4, 17, 3, 0);
+    expect(formatGeneratedStamp(d)).toBe("12.04.26 5:03PM");
+  });
+
+  it("uses 12 for midnight and noon, with no leading zero on the hour", () => {
+    expect(formatGeneratedStamp(new Date(2026, 0, 9, 0, 5, 0))).toBe("01.09.26 12:05AM");
+    expect(formatGeneratedStamp(new Date(2026, 0, 9, 12, 0, 0))).toBe("01.09.26 12:00PM");
+  });
+
+  it("is empty when there is no generation time", () => {
+    expect(formatGeneratedStamp(null)).toBe("");
+  });
+
+  it("renders through the {Generated} token and collapses when absent", () => {
+    const at = new Date(2026, 11, 4, 17, 3, 0);
+    expect(
+      renderDocumentName("{Generated}-CDM-{Student Name}", { ...ctx, generatedAt: at }).name
+    ).toBe("12.04.26 5:03PM-CDM-Amy Anderson");
+    // A caller that only previews a name has no generation time; the segment
+    // must collapse rather than leave a leading "-".
+    expect(renderDocumentName("{Generated}-CDM-{Student Name}", ctx).name).toBe("CDM-Amy Anderson");
+  });
+});
+
+describe("schoolYearFor", () => {
+  it("prefers the stored school_year", () => {
+    expect(schoolYearFor(new Date("2026-09-01T12:00:00Z"), "2025-2026")).toBe("2025-2026");
+  });
+
+  it("derives Aug 1 – Jul 31 from the submission date when it is not stored", () => {
+    // Legacy rows predate the column; filing under the wrong year is worse than
+    // computing it.
+    expect(schoolYearFor(new Date("2026-08-01T12:00:00Z"), null)).toBe("2026-2027");
+    expect(schoolYearFor(new Date("2026-07-31T12:00:00Z"), null)).toBe("2025-2026");
+    expect(schoolYearFor(new Date("2027-01-15T12:00:00Z"), "")).toBe("2026-2027");
+  });
+
+  it("is empty when there is neither a year nor a date", () => {
+    expect(schoolYearFor(null, null)).toBe("");
   });
 });
 

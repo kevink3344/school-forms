@@ -21,7 +21,7 @@ import {
 import { requireAuth, requireRoles } from "../auth.js";
 import { createFormSchema, updateFormSchema, setVisibilitySchema } from "../schemas.js";
 import { validateDriveFolder, resolveDocumentFolderPath } from "../google/docs.js";
-import { renderDocumentName, type NameContext } from "../google/document-name.js";
+import { renderDocumentName, schoolYearFor, type NameContext } from "../google/document-name.js";
 import { FORM_STATUS } from "../db/schema.js";
 import { canAccessForm } from "../access/formAccess.js";
 import { getPrivateSince, listAvailableFormsFor, setFormVisibility } from "../db/formAccess.js";
@@ -377,14 +377,19 @@ formsRouter.post("/:id/document-name-preview", requireAuth, requireRoles("admin"
       schoolName: school?.name ?? (sample ? "" : "Sample School"),
       submissionId: sample?.public_id ?? "SUB-00000",
       formTitle: form.title,
-      schoolYear: sample?.school_year ?? "",
+      schoolYear: schoolYearFor(sample?.submitted_at ?? null, sample?.school_year),
       submittedAt: sample?.submitted_at ?? new Date(),
+      // A preview is not a generation, but `{Generated}` has to render something
+      // or the admin cannot see where it lands in the name. "Now" is the honest
+      // stand-in: it is what the next real generation will stamp.
+      generatedAt: new Date(),
     };
 
     const { name, unknown } = renderDocumentName(template, ctx);
     const folderPath = await resolveDocumentFolderPath(
       form.doc_folder_id ?? null,
-      sample?.school_id ?? null
+      sample?.school_id ?? null,
+      ctx.schoolYear
     ).catch(() => null);
 
     res.json({

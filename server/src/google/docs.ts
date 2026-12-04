@@ -15,7 +15,7 @@ import {
 } from "../db/queries.js";
 import type { SubmissionValueRow } from "../db/queries.js";
 import { sendSlackAlert } from "../notify/slack.js";
-import { renderDocumentName, withDuplicateSuffix } from "./document-name.js";
+import { renderDocumentName, schoolYearFor, withDuplicateSuffix } from "./document-name.js";
 
 // -----------------------------------------------------------------------------
 // Google Docs generation.
@@ -133,14 +133,45 @@ async function ensureSchoolFolder(
   const folderName = schoolName.trim();
   if (!folderName) return parentFolderId;
 
-  const existing = await findFolderByName(drive, folderName, parentFolderId);
+  return ensureChildFolder(drive, folderName, parentFolderId);
+}
+
+/**
+ * Resolve (create if needed) the school-year folder under the school's folder:
+ * `<parent>/<school>/2026-2027`. Returns the school folder unchanged when there
+ * is no year to file under (a submission with neither a stored year nor a date),
+ * so a document is never orphaned in a folder called "".
+ */
+async function ensureSchoolYearFolder(
+  drive: ReturnType<typeof google.drive>,
+  schoolYear: string,
+  schoolFolderId: string | null
+): Promise<string | null> {
+  if (!schoolFolderId) return null;
+  const folderName = schoolYear.trim();
+  if (!folderName) return schoolFolderId;
+  return ensureChildFolder(drive, folderName, schoolFolderId);
+}
+
+/**
+ * Find a folder called `name` directly under `parentId`, creating it when it is
+ * not there. Drive allows two folders with the same name in one parent, so this
+ * is what keeps a school (and each school year) to ONE folder rather than a new
+ * one per document.
+ */
+async function ensureChildFolder(
+  drive: ReturnType<typeof google.drive>,
+  name: string,
+  parentId: string
+): Promise<string | null> {
+  const existing = await findFolderByName(drive, name, parentId);
   if (existing) return existing;
 
   const res = await drive.files.create({
     requestBody: {
-      name: folderName,
+      name,
       mimeType: "application/vnd.google-apps.folder",
-      parents: [parentFolderId],
+      parents: [parentId],
     },
     supportsAllDrives: env.google.isSharedDrive,
     fields: "id, name",
@@ -149,14 +180,15 @@ async function ensureSchoolFolder(
 }
 
 /**
- * The human path a generated document lands in: `<parent folder name>/<school>`,
- * e.g. `WCPSS/Documents/Broughton High School`.
+ * The human path a generated document lands in:
+ * `<parent folder name>/<school>/<school year>`, e.g.
+ * `WCPSS/Documents/Broughton High School/2026-2027`.
  *
  * Resolved ONCE, at generation time, and stored on the row
  * (docs/plans/document-naming.md §4.1, §7.2). Reading it back later would be
  * wrong: the form's folder can be repointed, a school can be renamed, and the
- * school subfolder is created lazily — so a recomputed path could name a folder
- * the file is not in.
+ * school and year subfolders are created lazily — so a recomputed path could
+ * name a folder the file is not in.
  *
  * Returns null when no parent is configured (the file goes to the Drive root),
  * in which case the UI says "not recorded" rather than printing a bare school.
@@ -164,7 +196,8 @@ async function ensureSchoolFolder(
 async function resolveFolderPath(
   drive: ReturnType<typeof google.drive>,
   parentId: string | null,
-  schoolName: string | null
+  schoolName: string | null,
+  schoolYear: string | null
 ): Promise<string | null> {
   if (!parentId) return null;
   const res = await drive.files.get({
@@ -173,13 +206,14 @@ async function resolveFolderPath(
     supportsAllDrives: env.google.isSharedDrive,
   });
   const parentName = res.data.name?.trim();
-  return [parentName, schoolName?.trim()].filter(Boolean).join("/") || null;
+  return [parentName, schoolName?.trim(), schoolYear?.trim()].filter(Boolean).join("/") || null;
 }
 
 /**
- * Where a document generated NOW would be saved: `<parent folder>/<school>`
- * (docs/plans/document-naming.md §4.2a). Used by the submission page's "Saved
- * to:" line and by the naming preview, so both describe the same place.
+ * Where a document generated NOW would be saved:
+ * `<parent folder>/<school>/<school year>` (docs/plans/document-naming.md
+ * §4.2a). Used by the submission page's "Saved to:" line and by the naming
+ * preview, so both describe the same place.
  *
  * Unlike `resolveFolderPath` (which records the path a file ACTUALLY landed in),
  * this is a forward-looking lookup, so it re-resolves the parent from the form.
@@ -188,13 +222,14 @@ async function resolveFolderPath(
  */
 export async function resolveDocumentFolderPath(
   formFolderId: string | null,
-  schoolId: number | null
+  schoolId: number | null,
+  schoolYear?: string | null
 ): Promise<string | null> {
   const parentId = formFolderId?.trim() || env.google.docFolderId || null;
   if (!parentId) return null;
   const school = schoolId ? await getSchool(schoolId) : null;
   const drive = google.drive({ version: "v3", auth: getAuth() });
-  return resolveFolderPath(drive, parentId, school?.name ?? null);
+  return resolveFolderPath(drive, parentId, school?.name ?? null, schoolYear ?? null);
 }
 
 /**
@@ -423,13 +458,16 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     const values = await listSubmissionValues(submission.id);
     const mappings = buildLabelMappings(submission, values, row);
 
-    // Resolve the per-school folder (under the org's Drive parent) and build the
-    // file name.
+    // Resolve the folder chain — `<parent>/<school>/<school year>` — and build
+    // the file name. The year folder is what keeps a school's folder from
+    // collecting every year's documents in one list.
     const school = submission.school_id ? await getSchool(submission.school_id) : null;
     const schoolName = school?.name ?? null;
+    const schoolYear = schoolYearFor(submission.submitted_at, submission.school_year);
     const drive = google.drive({ version: "v3", auth: getAuth() });
     const formParentId = await resolveParentFolderId(submission.form_id);
-    const parentId = await ensureSchoolFolder(drive, schoolName, formParentId);
+    const schoolFolderId = await ensureSchoolFolder(drive, schoolName, formParentId);
+    const parentId = await ensureSchoolYearFolder(drive, schoolYear, schoolFolderId);
     const form = await getForm(submission.form_id);
     // The form's own naming template, or the built-in name when it has none
     // (docs/plans/document-naming.md §5.1, decision D2).
@@ -440,8 +478,9 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
       schoolName: schoolName ?? "",
       submissionId: submission.public_id,
       formTitle: form?.title ?? "",
-      schoolYear: submission.school_year ?? "",
+      schoolYear,
       submittedAt: submission.submitted_at ?? null,
+      generatedAt: new Date(),
     });
     // A duplicate name would otherwise become Drive's silent `(1)`; we take the
     // `-2` suffix ourselves so the row can show the name that actually exists
@@ -454,7 +493,7 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     // (docs/plans/document-naming.md §4.1). Both are resolved from the same
     // parent/school the copy just used, so the stored path cannot describe a
     // folder this file is not in.
-    const folderPath = await resolveFolderPath(drive, formParentId, schoolName);
+    const folderPath = await resolveFolderPath(drive, formParentId, schoolName, schoolYear);
     await markDocumentCompleted(dbId, docId, { folderPath, fileName: docName });
 
     // Admin Slack alert (not parents) — fire-and-forget. Best-effort; a Slack

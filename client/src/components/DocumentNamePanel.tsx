@@ -21,6 +21,7 @@ const TOKENS = [
   "Status",
   "Course Title",
   "Date",
+  "Generated",
   "School",
   "Submission ID",
   "Form",

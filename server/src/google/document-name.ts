@@ -21,6 +21,7 @@ export const DOC_NAME_TOKENS = [
   "Status",
   "Course Title",
   "Date",
+  "Generated",
   "School",
   "Submission ID",
   "Form",
@@ -44,11 +45,60 @@ export interface NameContext {
    * renders empty and the segment is dropped rather than printing "Invalid Date".
    */
   submittedAt: Date | null;
+  /**
+   * When the document is being generated. `{Generated}` renders from this; it is
+   * the one token that describes the generation rather than the submission.
+   * Omitted by callers that are only previewing a name — `{Generated}` then
+   * renders empty, exactly like a missing `{Date}`.
+   */
+  generatedAt?: Date | null;
 }
 
 /** `YYYY-MM-DD` in UTC — the same clock `submitted_at` is stored in. */
 export function formatNameDate(d: Date | null): string {
   return d ? d.toISOString().slice(0, 10) : "";
+}
+
+/**
+ * The generation stamp: `MM.DD.YY h:MMAM`, e.g. `12.04.26 5:03PM`.
+ *
+ * ★ Local time, not UTC. `{Date}` is the submission date and is stored in UTC,
+ * but this one answers "when was this file made" for a person reading a folder
+ * listing, so it has to read as the clock on their wall. The server runs in the
+ * school district's timezone.
+ *
+ * No space before AM/PM and no leading zero on the hour (5:03PM, not 05:03 PM),
+ * which is the form the brief asked for. The space between date and time is the
+ * only separator, so a template that puts this first reads as one stamp.
+ */
+export function formatGeneratedStamp(d: Date | null): string {
+  if (!d) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hours24 = d.getHours();
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  const meridiem = hours24 < 12 ? "AM" : "PM";
+  return (
+    `${pad(d.getMonth() + 1)}.${pad(d.getDate())}.${pad(d.getFullYear() % 100)} ` +
+    `${hours12}:${pad(d.getMinutes())}${meridiem}`
+  );
+}
+
+/**
+ * The school year a document belongs to: `2026-2027`.
+ *
+ * `submissions.school_year` is stamped at submission time and is what the
+ * folder is named after, so it is used when present. It is NULL on rows created
+ * before that column existed, so the same Aug 1 – Jul 31 boundary the stamp uses
+ * is applied to `submitted_at` as a fallback — a document filed under the wrong
+ * year is worse than one filed under a computed year.
+ */
+export function schoolYearFor(submittedAt: Date | null, stored: string | null | undefined): string {
+  const trimmed = stored?.trim();
+  if (trimmed) return trimmed;
+  if (!submittedAt) return "";
+  const year = submittedAt.getUTCFullYear();
+  const start = submittedAt.getUTCMonth() >= 7 ? year : year - 1;
+  return `${start}-${start + 1}`;
 }
 
 /**
@@ -74,6 +124,8 @@ function tokenValue(token: DocNameToken, ctx: NameContext): string {
       return ctx.courseTitle;
     case "Date":
       return formatNameDate(ctx.submittedAt);
+    case "Generated":
+      return formatGeneratedStamp(ctx.generatedAt ?? null);
     case "School":
       return ctx.schoolName;
     case "Submission ID":
@@ -115,23 +167,45 @@ export function renderDocumentName(
   if (!template?.trim()) return { name: legacyDocumentName(ctx), unknown: [] };
 
   const unknown: string[] = [];
-  const filled = template.replace(/\{([^{}]+)\}/g, (whole, raw: string) => {
+
+  // Collapse separator runs left behind by an empty token, then tidy the ends.
+  const collapse = (s: string) =>
+    s
+      .replace(/\s+/g, " ")
+      .replace(/-{2,}/g, "-")
+      .replace(/^[-\s]+|[-\s]+$/g, "");
+
+  // ★ Sanitize the LITERAL text only. `sanitizeFileName` strips `:`, which is
+  // right for a typed template but would turn the `{Generated}` stamp's
+  // `5:03PM` into `503PM`. The colon is legal in a Drive file name, so each
+  // token is swapped for an inert placeholder, the literals are cleaned exactly
+  // as before, and the rendered values are put back afterwards.
+  const values: string[] = [];
+  const withPlaceholders = template.replace(/\{([^{}]+)\}/g, (whole, raw: string) => {
     const wanted = raw.trim().toLowerCase();
     const key = DOC_NAME_TOKENS.find((t) => t.toLowerCase() === wanted);
     if (!key) {
       unknown.push(raw.trim());
       return whole;
     }
-    return tokenValue(key, ctx);
+    values.push(tokenValue(key, ctx));
+    return `\u0000${values.length - 1}\u0000`;
   });
+  const cleaned = sanitizeFileName(collapse(withPlaceholders));
+  // Collapse AGAIN after the values are back: an empty token was a non-empty
+  // placeholder during the first pass, so its separators survived it.
+  //
+  // The values are cleaned too, just with a narrower rule: Drive refuses `/`,
+  // `\`, `"`, `<>|?*` in a name, so an answer containing one must not reach it
+  // — but `:` is legal and is exactly what the `{Generated}` stamp is built
+  // from, so it is the one character kept.
+  const name = collapse(
+    cleaned.replace(/\u0000(\d+)\u0000/g, (_whole, i: string) =>
+      (values[Number(i)] ?? "").replace(/[/\\"<>|?*]/g, "")
+    )
+  );
 
-  // Collapse separator runs left behind by an empty token, then tidy the ends.
-  const collapsed = filled
-    .replace(/\s+/g, " ")
-    .replace(/-{2,}/g, "-")
-    .replace(/^[-\s]+|[-\s]+$/g, "");
-
-  return { name: sanitizeFileName(collapsed), unknown };
+  return { name, unknown };
 }
 
 /**

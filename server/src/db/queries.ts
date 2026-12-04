@@ -12,6 +12,7 @@ import { TEST_ASSIGNED_ENABLED_KEY } from "../settings-roles.js";
 import { listAttachmentsBySubmission, MAX_SUBMISSION_ATTACHMENTS } from "./attachments.js";
 import { listLinksBySubmission } from "./links.js";
 import { validateDriveFolder, resolveDocumentFolderPath, getDriveFileName } from "../google/docs.js";
+import { schoolYearFor } from "../google/document-name.js";
 import { documentsEnabledFor, documentCapabilitiesFor } from "../settings-roles.js";
 import { env } from "../config/env.js";
 import type {
@@ -2608,15 +2609,17 @@ export async function getSubmissionDetail(
       : [];
   const form = await getForm(submission.form_id);
   // Where a document generated NOW would land (docs/plans/document-naming.md
-  // §4.2a): the form's folder (or the global default) plus this submission's
-  // school. Best-effort — a Drive hiccup must not blank the submission page, so
-  // the line simply does not render.
+  // §4.2a): the form's folder (or the global default), then the school, then the
+  // school year. Best-effort — a Drive hiccup must not blank the submission
+  // page, so the line simply does not render.
   const documentFolderPath =
     viewer === "parent" || !documentsEnabled
       ? null
-      : await resolveDocumentFolderPath(form?.doc_folder_id ?? null, submission.school_id).catch(
-          () => null
-        );
+      : await resolveDocumentFolderPath(
+          form?.doc_folder_id ?? null,
+          submission.school_id,
+          schoolYearFor(submission.submitted_at, submission.school_year)
+        ).catch(() => null);
   // Staff Attachments (docs/plans/staff-attachments.md). A parent never
   // receives them — the files are internal working material and the bytes live
   // in the organization's Drive.
