@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { documentPackets, type DocumentPacket } from "../lib/documents";
 import type { DocumentRow } from "../types";
 
@@ -27,14 +27,22 @@ interface PrintAllSheetProps {
   onClose: () => void;
 }
 
+interface PageState {
+  /** An object URL for the PDF bytes, once fetched. */
+  url: string | null;
+  error: string | null;
+}
+
 export function PrintAllSheet({ documents, onClose }: PrintAllSheetProps) {
   const packets = documentPackets(documents);
   // One entry per document row, so a page that fails to load says so in place
   // rather than leaving a blank sheet in the middle of a student's packet.
-  const [pages, setPages] = useState<Record<number, { url: string | null; error: boolean }>>({});
+  const [pages, setPages] = useState<Record<number, PageState>>({});
   const [loaded, setLoaded] = useState(0);
   const [printing, setPrinting] = useState(false);
-  const printedRef = useRef(false);
+  // The object URLs are revoked when the sheet unmounts, so the PDF bytes are
+  // not held for the life of the page.
+  const urlsRef = useRef<string[]>([]);
 
   const total = packets.reduce((n, p) => n + p.documents.length, 0);
 
@@ -42,24 +50,39 @@ export function PrintAllSheet({ documents, onClose }: PrintAllSheetProps) {
     let cancelled = false;
     for (const packet of packets) {
       for (const doc of packet.documents) {
-        // A token-bearing endpoint URL, not a blob: the browser's PDF viewer
-        // renders it directly (see getDocumentPdfSrc). Nothing to revoke.
+        // ★ The PDF BYTES, not the endpoint URL. An <iframe> pointed at the
+        // endpoint renders Chrome's built-in PDF viewer, and that viewer is a
+        // plugin: printing the page prints the viewer's own chrome, not the
+        // document. An object URL of the same bytes is rendered as a document
+        // frame, which the print dialog prints as the page.
         api
-          .getDocumentPdfSrc(doc.id)
-          .then((url) => {
-            if (cancelled) return;
-            setPages((prev) => ({ ...prev, [doc.id]: { url, error: false } }));
+          .getDocumentPdf(doc.id)
+          .then((blob) => {
+            if (cancelled) return null;
+            const url = URL.createObjectURL(blob);
+            urlsRef.current.push(url);
+            setPages((prev) => ({ ...prev, [doc.id]: { url, error: null } }));
             setLoaded((n) => n + 1);
+            return url;
           })
-          .catch(() => {
+          .catch((err: unknown) => {
             if (cancelled) return;
-            setPages((prev) => ({ ...prev, [doc.id]: { url: null, error: true } }));
+            setPages((prev) => ({
+              ...prev,
+              [doc.id]: {
+                url: null,
+                error:
+                  err instanceof ApiError ? err.message : "This document could not be loaded for printing.",
+              },
+            }));
             setLoaded((n) => n + 1);
           });
       }
     }
     return () => {
       cancelled = true;
+      for (const url of urlsRef.current) URL.revokeObjectURL(url);
+      urlsRef.current = [];
     };
     // `packets` is derived from `documents`, which the caller holds still while
     // the sheet is open — keying on the rows keeps this from re-running.
@@ -79,7 +102,6 @@ export function PrintAllSheet({ documents, onClose }: PrintAllSheetProps) {
   const print = () => {
     if (!allLoaded || printing) return;
     setPrinting(true);
-    printedRef.current = true;
     // The sheet is already on screen and every frame has loaded, so this runs
     // inside the click and the browser treats it as a user-initiated print.
     window.print();
@@ -133,7 +155,7 @@ function Packet({
   pages,
 }: {
   packet: DocumentPacket;
-  pages: Record<number, { url: string | null; error: boolean }>;
+  pages: Record<number, PageState>;
 }) {
   return (
     <section className="print-packet">
@@ -154,7 +176,7 @@ function Packet({
               <iframe src={page.url} title={`${doc.course_title || "Document"} for ${packet.studentName}`} />
             ) : page?.error ? (
               <div className="print-page-error">
-                This document could not be loaded for printing.
+                {page.error}
                 {doc.file_name && ` (${doc.file_name})`}
               </div>
             ) : (
