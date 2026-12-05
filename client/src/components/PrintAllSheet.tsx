@@ -180,10 +180,6 @@ function Packet({
         const page = pages[doc.id];
         return (
           <figure className="print-page" key={doc.id}>
-            <figcaption>
-              {doc.course_title || "Untitled"}
-              {(doc.report_status ?? doc.phase1_result) && ` — ${doc.report_status ?? doc.phase1_result}`}
-            </figcaption>
             {page?.image ? (
               <PrintPageCanvas
                 src={page.image}
