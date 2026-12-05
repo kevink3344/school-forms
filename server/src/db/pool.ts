@@ -54,7 +54,19 @@ async function runDdl(): Promise<void> {
       `[db] Schema batch failed (${err instanceof Error ? err.message : err}); ` +
         `retrying statement by statement so one bad migration cannot block the rest.`
     );
-    await applyLadderStatementByStatement(dialect);
+    const failures = await applyLadderStatementByStatement(dialect);
+    // ★ A partial ladder is NOT a ready database. The batch aborted, so the
+    // statements it never reached were not even attempted on this engine — and
+    // the replay above is best-effort. Reporting `dbReady: true` here is what
+    // made a missing column look like a query bug: the app answered health
+    // checks with "ready" while every form query failed. Fail loudly instead, so
+    // the retry loop keeps trying and /api/health names the reason.
+    if (failures.length > 0) {
+      throw new Error(
+        `schema is incomplete — ${failures.length} statement(s) could not be applied: ` +
+          failures.map((f) => f.split(" — ")[0]).join("; ")
+      );
+    }
   }
 
   await backfillSubmissionIds();
@@ -110,7 +122,7 @@ async function applyMigrationLadder(dialect: Dialect): Promise<void> {
  * same single failure. Either way each failure is reported by name, and the run
  * continues, because the statements after it do not depend on it.
  */
-async function applyLadderStatementByStatement(dialect: Dialect): Promise<void> {
+async function applyLadderStatementByStatement(dialect: Dialect): Promise<string[]> {
   const client = getClient();
   const failures: string[] = [];
   for (const statement of dialect.ddl) {
@@ -131,6 +143,7 @@ async function applyLadderStatementByStatement(dialect: Dialect): Promise<void> 
     // eslint-disable-next-line no-console
     console.log("[db] Schema ladder applied statement by statement; all statements succeeded.");
   }
+  return failures;
 }
 
 // -----------------------------------------------------------------------------
