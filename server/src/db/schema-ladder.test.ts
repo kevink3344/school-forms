@@ -9,8 +9,9 @@ import { SQLSERVER_DDL_STATEMENTS } from "./schema.js";
 //
 // These cases assert the ladder's CONTRACT rather than its SQL text: every
 // column the documents code selects must be declared by a statement the ladder
-// actually runs. They are the SQL Server sibling of the Turso `addColumns`
-// check in driver/libsql.test.ts.
+// actually runs, and no statement may touch a table before the statement that
+// creates it. They are the SQL Server sibling of the Turso `addColumns` check in
+// driver/libsql.test.ts.
 // -----------------------------------------------------------------------------
 
 /** Every column `db/documents.ts` reads or writes on `documents`. */
@@ -73,13 +74,52 @@ describe("SQL Server schema ladder — documents columns", () => {
       expect(alter).toMatch(new RegExp(`COL_LENGTH\\('dbo\\.documents', '${column}'\\) IS NULL`));
     }
   });
+});
 
-  it("keeps the documents ALTERs ahead of any statement that selects the columns", () => {
-    // The ladder runs top to bottom on SQL Server. A statement that reads a
-    // column before it is added would fail on a fresh database — the ordering is
-    // part of the contract, not an implementation detail.
-    const indexOf = (needle: RegExp) =>
-      SQLSERVER_DDL_STATEMENTS.findIndex((s) => needle.test(s));
+describe("SQL Server schema ladder — ordering", () => {
+  /**
+   * Every table the ladder creates, and the index of the statement that creates
+   * it. A statement that touches a table before this index only works on a
+   * database where the table already exists — which is exactly the staging
+   * failure: `ALTER TABLE dbo.submissions` ran before `CREATE TABLE
+   * dbo.submissions`, threw "Cannot find the object", and aborted the batch so
+   * the documents columns were never added.
+   */
+  const createIndex = new Map<string, number>();
+  SQLSERVER_DDL_STATEMENTS.forEach((statement, index) => {
+    const match = /CREATE TABLE dbo\.(\w+)/i.exec(statement);
+    if (match && !createIndex.has(match[1])) createIndex.set(match[1], index);
+  });
+
+  it("creates every table the ladder alters", () => {
+    // A table that is only ever ALTERed would mean its CREATE lives outside this
+    // ladder, and the ordering check below could not see it.
+    const touched = new Set<string>();
+    for (const statement of SQLSERVER_DDL_STATEMENTS) {
+      for (const m of statement.matchAll(/(?:ALTER TABLE|UPDATE|INSERT INTO)\s+dbo\.(\w+)/gi)) {
+        touched.add(m[1]);
+      }
+    }
+    const missing = [...touched].filter((table) => !createIndex.has(table));
+    expect(missing, `tables touched but never created here: ${missing.join(", ")}`).toEqual([]);
+  });
+
+  it("never touches a table before the statement that creates it", () => {
+    const offenders: string[] = [];
+    SQLSERVER_DDL_STATEMENTS.forEach((statement, index) => {
+      for (const m of statement.matchAll(/(?:ALTER TABLE|UPDATE|INSERT INTO)\s+dbo\.(\w+)/gi)) {
+        const table = m[1];
+        const created = createIndex.get(table);
+        if (created !== undefined && index < created) {
+          offenders.push(`statement ${index + 1} touches dbo.${table} (created at ${created + 1})`);
+        }
+      }
+    });
+    expect(offenders, offenders.join("\n")).toEqual([]);
+  });
+
+  it("adds documents.report_status after the documents table exists", () => {
+    const indexOf = (needle: RegExp) => SQLSERVER_DDL_STATEMENTS.findIndex((s) => needle.test(s));
     const createDocuments = indexOf(/CREATE TABLE dbo\.documents\b/i);
     const addReportStatus = indexOf(/ALTER TABLE dbo\.documents ADD report_status\b/i);
     expect(createDocuments).toBeGreaterThanOrEqual(0);

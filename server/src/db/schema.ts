@@ -1358,38 +1358,14 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
   // numeric portion is queryable without parsing public_id. Nullable: it is
   // only populated by the new-format insert and the one-time backfill, so
   // legacy hex rows retain NULL here until backfilled.
+  //
+  // ★ These three statements live AFTER `CREATE TABLE dbo.submissions` (see
+  // "Submission columns that post-date the table" below), not here. They used to
+  // sit in this block, ahead of the CREATE — which is harmless on a database
+  // that already has the table and fatal on one that does not: the ALTER throws
+  // "Cannot find the object dbo.submissions", the batch aborts, and every
+  // statement after it (including the documents columns) is never applied.
   // ---------------------------------------------------------------------
-  `IF COL_LENGTH('dbo.submissions', 'submission_seq') IS NULL
-     ALTER TABLE dbo.submissions ADD submission_seq INT NULL;`,
-
-  // ---------------------------------------------------------------------
-  // School Year — denormalized on submissions so it's a stable snapshot and
-  // queryable/filterable. Populated on insert (createSubmission) and by the
-  // one-time backfill below. The school year runs Aug 1 -> Jul 31, so a date
-  // in Aug-Dec belongs to YYYY-YYYY+1 and a date in Jan-Jul belongs to the
-  // prior year. Nullable so the migration is additive/backward-compatible.
-  // ---------------------------------------------------------------------
-  `IF COL_LENGTH('dbo.submissions', 'school_year') IS NULL
-     ALTER TABLE dbo.submissions ADD school_year NVARCHAR(9) NULL;`,
-
-  // One-time backfill for rows created before the column existed. Derives each
-  // row's year from ITS OWN submitted_at (not the current date), so a June 2026
-  // submission correctly gets '2025-2026'. Idempotent: only fills NULL/empty.
-  // `TRY_CONVERT` rather than a bare `MONTH(...)`: on a database whose
-  // `submitted_at` is TEXT (the app's own is DATETIME2, where TRY_CONVERT is the
-  // identity) the implicit conversion is what is being relied on, and a single
-  // unparseable value would throw and abort the rest of the ladder. Rows that do
-  // not convert are left as they are instead — visibly NULL — rather than taking
-  // the schema down with them.
-  `UPDATE dbo.submissions
-     SET school_year =
-       CASE
-         WHEN MONTH(TRY_CONVERT(datetime2, submitted_at)) >= 8
-           THEN CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) AS nvarchar(4)) + '-' + CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) + 1 AS nvarchar(4))
-         ELSE CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) - 1 AS nvarchar(4)) + '-' + CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) AS nvarchar(4))
-       END
-   WHERE (school_year IS NULL OR school_year = '')
-     AND TRY_CONVERT(datetime2, submitted_at) IS NOT NULL;`,
 
   `IF OBJECT_ID('dbo.form_fields', 'U') IS NULL
    CREATE TABLE dbo.form_fields (
@@ -1474,6 +1450,54 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
      CREATE UNIQUE INDEX UX_submissions_public_id ON dbo.submissions(public_id);
    ${indexGuard("IX_submissions_submitted_at", "submissions", ["submitted_at"])}
      CREATE INDEX IX_submissions_submitted_at ON dbo.submissions(submitted_at);`,
+
+  // ---------------------------------------------------------------------
+  // Submission columns that post-date the table — placed HERE, immediately
+  // after `CREATE TABLE dbo.submissions`, because every one of them ALTERs a
+  // table that must already exist.
+  //
+  // ★ This block used to sit ~100 statements earlier, ahead of the CREATE. On a
+  // database that already had the table that was a no-op; on a fresh one the
+  // ALTER threw "Cannot find the object dbo.submissions", the batch aborted, and
+  // every later migration — including the documents columns the Documents panel
+  // reads — was silently skipped. That is the staging failure: `dbReady: false`,
+  // then "Invalid column name 'report_status'". `schema-ladder.test.ts` now
+  // asserts that no ALTER precedes the CREATE of its own table.
+  // ---------------------------------------------------------------------
+
+  // Incremental Submission IDs — submissions.submission_seq. Stored so the
+  // numeric portion is queryable without parsing public_id. Nullable: it is
+  // only populated by the new-format insert and the one-time backfill, so
+  // legacy hex rows retain NULL here until backfilled.
+  `IF COL_LENGTH('dbo.submissions', 'submission_seq') IS NULL
+     ALTER TABLE dbo.submissions ADD submission_seq INT NULL;`,
+
+  // School Year — denormalized on submissions so it's a stable snapshot and
+  // queryable/filterable. Populated on insert (createSubmission) and by the
+  // one-time backfill below. The school year runs Aug 1 -> Jul 31, so a date
+  // in Aug-Dec belongs to YYYY-YYYY+1 and a date in Jan-Jul belongs to the
+  // prior year. Nullable so the migration is additive/backward-compatible.
+  `IF COL_LENGTH('dbo.submissions', 'school_year') IS NULL
+     ALTER TABLE dbo.submissions ADD school_year NVARCHAR(9) NULL;`,
+
+  // One-time backfill for rows created before the column existed. Derives each
+  // row's year from ITS OWN submitted_at (not the current date), so a June 2026
+  // submission correctly gets '2025-2026'. Idempotent: only fills NULL/empty.
+  // `TRY_CONVERT` rather than a bare `MONTH(...)`: on a database whose
+  // `submitted_at` is TEXT (the app's own is DATETIME2, where TRY_CONVERT is the
+  // identity) the implicit conversion is what is being relied on, and a single
+  // unparseable value would throw and abort the rest of the ladder. Rows that do
+  // not convert are left as they are instead — visibly NULL — rather than taking
+  // the schema down with them.
+  `UPDATE dbo.submissions
+     SET school_year =
+       CASE
+         WHEN MONTH(TRY_CONVERT(datetime2, submitted_at)) >= 8
+           THEN CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) AS nvarchar(4)) + '-' + CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) + 1 AS nvarchar(4))
+         ELSE CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) - 1 AS nvarchar(4)) + '-' + CAST(YEAR(TRY_CONVERT(datetime2, submitted_at)) AS nvarchar(4))
+       END
+   WHERE (school_year IS NULL OR school_year = '')
+     AND TRY_CONVERT(datetime2, submitted_at) IS NOT NULL;`,
 
   // ---------------------------------------------------------------------
   // Organizations — submissions.organization_id (denormalized from its form
