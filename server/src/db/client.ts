@@ -75,6 +75,41 @@ export const BOOLEAN_COLUMNS: ReadonlySet<string> = new Set([
 ]);
 
 // -----------------------------------------------------------------------------
+// Integer identifier columns — `INT` on SQL Server, `INTEGER` on Turso.
+//
+// ★ `mssql` hands back a real number; libSQL hands back the value as a STRING
+// (`"60"`), which broke View As in production: the settings page sent
+// `user_id: "60"`, `viewAsSchema` requires `z.number()`, and the route answered
+// "A user_id is required" for an id that was right there. Every `id` field in
+// this app is typed `number` in TypeScript, so a string is not merely untidy —
+// it is a lie the type system cannot see, and it fails wherever the value is
+// validated or compared with `===`.
+//
+// Normalised here, at the same seam as booleans and timestamps, so both drivers
+// hand the app identical shapes. Only the `_id` suffixes are listed: a column
+// that merely ends in `id` (`public_id`, `document_id`, `source_id`,
+// `drive_file_id`) is a STRING identifier and must stay one.
+// -----------------------------------------------------------------------------
+const NUMERIC_ID_COLUMNS: ReadonlySet<string> = new Set([
+  "id",
+  "user_id",
+  "organization_id",
+  "school_id",
+  "form_id",
+  "field_id",
+  "submission_id",
+  "created_by",
+  "uploaded_by",
+  "archived_by",
+  "matched_by",
+  "staff_fields_updated_by",
+  "role_id",
+  "webhook_event_id",
+  "replay_of_id",
+  "document_row_id",
+]);
+
+// -----------------------------------------------------------------------------
 // Timestamp columns — `DATETIME2` on SQL Server, `TEXT` holding fixed-width
 // ISO-8601 UTC on Turso. `mssql` hands back a real `Date`; libSQL hands back the
 // string. Left alone, the API layer would see a `Date` in one mode and a string
@@ -210,6 +245,15 @@ export function normalizeRow(
 
     if (isBooleanColumn && (value === 0 || value === 1)) {
       row[key] = value === 1;
+      continue;
+    }
+
+    // A driver that returns integers as text (libSQL) must not leak that into
+    // the API: every `id` here is typed `number`. A non-numeric string is left
+    // alone rather than becoming `NaN`.
+    if (typeof value === "string" && NUMERIC_ID_COLUMNS.has(key)) {
+      const n = Number(value);
+      if (Number.isInteger(n)) row[key] = n;
     }
   }
   return row;

@@ -636,6 +636,32 @@ describe("normalizeRow — both drivers must hand the app the same shapes", () =
     expect(normalizeRow({ active: "0" }).active).toBe("0");
   });
 
+  it("restores a real number from a libSQL integer id returned as text", () => {
+    // Measured on staging: the users list served `"id": "60"`, and View As then
+    // failed its own `z.number()` check with "A user_id is required".
+    const row = normalizeRow({ id: "60", school_id: "1", organization_id: null });
+    expect(row.id).toBe(60);
+    expect(row.school_id).toBe(1);
+    expect(row.organization_id).toBeNull();
+  });
+
+  it("leaves string identifiers alone — only `*_id` integer keys are converted", () => {
+    // `public_id` / `document_id` / `source_id` are Drive-ish or public strings;
+    // turning "00042" into 42 would silently break every lookup by that id.
+    const row = normalizeRow({
+      public_id: "00042",
+      document_id: "1RshwZFizZS3Nhi3IZ",
+      source_id: "0012",
+    });
+    expect(row.public_id).toBe("00042");
+    expect(row.document_id).toBe("1RshwZFizZS3Nhi3IZ");
+    expect(row.source_id).toBe("0012");
+  });
+
+  it("does not turn a non-numeric id into NaN", () => {
+    expect(normalizeRow({ user_id: "abc" }).user_id).toBe("abc");
+  });
+
   it("covers every timestamp column declared in the Turso DDL", () => {
     // Honesty guard: add a `…_at` column to dialect/turso.ts and this fails,
     // rather than the new column silently arriving as a string on Turso.
