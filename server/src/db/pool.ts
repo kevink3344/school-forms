@@ -23,6 +23,7 @@ import { expectedIndexNames, formatSubmissionPublicId } from "./schema.js";
 
 let dbReady = false;
 let initPromise: Promise<boolean> | null = null;
+let lastInitError: string | null = null;
 
 export { getClient, getDbKind };
 
@@ -33,6 +34,48 @@ async function runDdl(): Promise<void> {
   const client = getClient();
   const dialect = getDialect(client.kind);
 
+  // The migration ladder is ALL-OR-NOTHING, and that is a trap: a single
+  // statement it cannot run — an ALTER the login lacks permission for, a column
+  // type it refuses to change — aborts the batch, so a LATER migration (say
+  // `documents.report_status`) never runs and every query naming that column
+  // fails with "Invalid column name". The app then starts with a schema that is
+  // silently a version behind its own code.
+  //
+  // So a failed ladder is retried statement-by-statement. The guarded statements
+  // are individually idempotent (`IF COL_LENGTH … IS NULL ALTER`, `IF NOT EXISTS
+  // … CREATE INDEX`), which makes that safe: the one that failed is the only one
+  // that can fail again, and it is reported by name rather than taking the rest
+  // of the migration down with it.
+  try {
+    await applyMigrationLadder(dialect);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[db] Schema batch failed (${err instanceof Error ? err.message : err}); ` +
+        `retrying statement by statement so one bad migration cannot block the rest.`
+    );
+    await applyLadderStatementByStatement(dialect);
+  }
+
+  await backfillSubmissionIds();
+
+  // Report only — a missing index must never stop the app from starting.
+  try {
+    await reportSkippedIndexes(dialect);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(`[db] Could not report skipped indexes: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+/**
+ * The ladder as one batch, split into its individual guarded statements.
+ *
+ * `dialect.ddl` is a string[] of statements; the batch path sends them together
+ * (libSQL runs the array as one transaction). This path sends them one at a
+ * time, so a failure is isolated to the statement that caused it.
+ */
+async function applyMigrationLadder(dialect: Dialect): Promise<void> {
   // Additive columns are applied BOTH before and after the schema batch.
   //
   // Before: `ddl` is the FINAL schema, so it also declares the INDEXES — and an
@@ -48,17 +91,45 @@ async function runDdl(): Promise<void> {
   // themselves. The second pass guarantees every declared column is present
   // whichever path supplied it.
   await applyAddColumns(dialect);
-  await client.run(dialect.ddl);
+  await getClient().run(dialect.ddl);
   await applyAddColumns(dialect);
+}
 
-  await backfillSubmissionIds();
-
-  // Report only — a missing index must never stop the app from starting.
-  try {
-    await reportSkippedIndexes(dialect);
-  } catch (err) {
+/**
+ * Replay the ladder one statement at a time, logging and continuing past a
+ * failure. Used only when the batch failed (see `runDdl`).
+ *
+ * This is the recovery path for an engine that runs the ladder as ONE
+ * transaction (libSQL): there, a single failing statement rolls the whole batch
+ * back, so every migration after it is silently skipped. Replaying them
+ * individually is what lets the later ones land — `documents.report_status`
+ * being the one whose absence surfaces as "Invalid column name".
+ *
+ * On SQL Server the driver already applies statements one at a time, so the
+ * batch error names the failing statement and this path usually re-confirms the
+ * same single failure. Either way each failure is reported by name, and the run
+ * continues, because the statements after it do not depend on it.
+ */
+async function applyLadderStatementByStatement(dialect: Dialect): Promise<void> {
+  const client = getClient();
+  const failures: string[] = [];
+  for (const statement of dialect.ddl) {
+    try {
+      await client.run([statement]);
+    } catch (err) {
+      const firstLine = statement.replace(/\s+/g, " ").trim().slice(0, 140);
+      failures.push(`${firstLine} — ${err instanceof Error ? err.message.split("\n")[0] : err}`);
+    }
+  }
+  if (failures.length > 0) {
     // eslint-disable-next-line no-console
-    console.warn(`[db] Could not report skipped indexes: ${err instanceof Error ? err.message : err}`);
+    console.error(
+      `[db] ${failures.length} schema statement(s) could not be applied. ` +
+        `Queries that name a missing column will fail until they are:\n  - ${failures.join("\n  - ")}`
+    );
+  } else {
+    // eslint-disable-next-line no-console
+    console.log("[db] Schema ladder applied statement by statement; all statements succeeded.");
   }
 }
 
@@ -214,11 +285,16 @@ export function initDb(): Promise<boolean> {
       await getClient().query("SELECT 1 AS ok");
       await runDdl();
       dbReady = true;
+      lastInitError = null;
       // eslint-disable-next-line no-console
       console.log(`[db] Database ready (mode=${kind}): tables/indexes ensured.`);
       return true;
     } catch (err) {
       dbReady = false;
+      // Kept for /api/health. A `dbReady: false` with no reason is the state
+      // that made a missing column look like a query bug: the migration had
+      // failed, but nothing outside the log stream said so.
+      lastInitError = err instanceof Error ? err.message : String(err);
       // eslint-disable-next-line no-console
       console.error(
         "[db] init failed, will retry:",
@@ -235,10 +311,21 @@ export function isDbReady(): boolean {
   return dbReady;
 }
 
+/**
+ * Why the last `initDb()` failed, or null when it succeeded.
+ *
+ * Exposed on `/api/health` so a deployment whose schema did not migrate says so
+ * on the one endpoint anyone can reach without a login.
+ */
+export function getDbInitError(): string | null {
+  return lastInitError;
+}
+
 export function resetDbPool(): void {
   void getClient()
     .close()
     .catch(() => undefined);
   dbReady = false;
   initPromise = null;
+  lastInitError = null;
 }

@@ -599,6 +599,12 @@ export function buildSwaggerSpec(req?: Request) {
                     properties: {
                       ok: { type: "boolean" },
                       dbReady: { type: "boolean" },
+                      dbError: {
+                        type: "string",
+                        nullable: true,
+                        description:
+                          "Why the schema migration failed, when `dbReady` is false. Null once the database is ready.",
+                      },
                       dbMode: {
                         type: "string",
                         enum: ["sqlserver", "turso"],

@@ -239,6 +239,14 @@ const TURSO_DDL: string[] = [
    )`,
 
   // --- documents -------------------------------------------------------------
+  // One row per PENDING DOCUMENT (docs/plans/google-doc.md §16): the Course
+  // Title and Status staff typed, then the Drive file once generated.
+  //
+  // ★ course_title / report_status / folder_path / file_name are part of the
+  // CREATE TABLE, not only of `addColumns`. They were missing from BOTH, so on
+  // libSQL every read of `documents` failed with "no such column: report_status"
+  // — the column never existed on this engine at all. Keep this list in step
+  // with schema.ts's `COL_LENGTH` ladder, which is the SQL Server equivalent.
   `CREATE TABLE IF NOT EXISTS documents (
      id            INTEGER PRIMARY KEY AUTOINCREMENT,
      submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
@@ -248,7 +256,11 @@ const TURSO_DDL: string[] = [
      created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
      created_at    TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
      updated_at    TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
-     error         TEXT
+     error         TEXT,
+     course_title  TEXT,
+     report_status TEXT,
+     folder_path   TEXT,
+     file_name     TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS IX_documents_submission ON documents(submission_id)`,
 
@@ -663,6 +675,36 @@ export const tursoDialect: Dialect = {
       // BOOLEAN_COLUMNS or TIMESTAMP_COLUMNS.
       table: "forms",
       column: "attachments_roles",
+      definition: "TEXT",
+    },
+    {
+      // Generate Document (docs/plans/google-doc.md §16). The row's OWN inputs:
+      // the Course Title staff typed and the Met / Not Met they picked. NULL on
+      // rows created by the retired staff-only checkbox, which had neither — the
+      // read path falls back to the submission's answers for those.
+      //
+      // ★ These four were missing from `TURSO_DDL` too, so they are added here
+      // for databases created before the fix as well as for the ones that only
+      // need the CREATE TABLE. Plain strings — not booleans or timestamps.
+      table: "documents",
+      column: "course_title",
+      definition: "TEXT",
+    },
+    {
+      table: "documents",
+      column: "report_status",
+      definition: "TEXT",
+    },
+    {
+      // Where the file landed and what it is called (docs/plans/document-naming.md
+      // §4.1). Recorded at generation time, never recomputed on read.
+      table: "documents",
+      column: "folder_path",
+      definition: "TEXT",
+    },
+    {
+      table: "documents",
+      column: "file_name",
       definition: "TEXT",
     },
   ],

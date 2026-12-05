@@ -1,0 +1,88 @@
+import { describe, it, expect } from "vitest";
+import { SQLSERVER_DDL_STATEMENTS } from "./schema.js";
+
+// -----------------------------------------------------------------------------
+// The SQL Server schema ladder is the thing that puts `documents.report_status`
+// on a database. When it does not, every read of the documents panel fails with
+// "Invalid column name 'report_status'" — a message that reads like a query bug,
+// which is exactly how it cost a debugging session on staging.
+//
+// These cases assert the ladder's CONTRACT rather than its SQL text: every
+// column the documents code selects must be declared by a statement the ladder
+// actually runs. They are the SQL Server sibling of the Turso `addColumns`
+// check in driver/libsql.test.ts.
+// -----------------------------------------------------------------------------
+
+/** Every column `db/documents.ts` reads or writes on `documents`. */
+const DOCUMENT_COLUMNS = [
+  "id",
+  "submission_id",
+  "course_title",
+  "report_status",
+  "document_id",
+  "folder_path",
+  "file_name",
+  "status",
+  "created_by",
+  "created_at",
+  "updated_at",
+  "error",
+];
+
+/**
+ * Does the ladder declare `column` on `table`, in a form that runs on a database
+ * that already has the table?
+ *
+ * Two shapes count, and both are what the ladder actually uses:
+ *   - the column is in the `CREATE TABLE` body (a brand-new database), and
+ *   - a `COL_LENGTH`-guarded `ALTER TABLE … ADD <column>` (an existing one).
+ */
+function ladderDeclares(table: string, column: string): boolean {
+  const create = SQLSERVER_DDL_STATEMENTS.find((s) =>
+    new RegExp(`CREATE TABLE dbo\\.${table}\\b`, "i").test(s)
+  );
+  if (create) {
+    const body = create.slice(create.indexOf("("));
+    // A column line starts with the identifier; avoid matching it inside another
+    // column's name (e.g. `course_title` vs `course_title_id`).
+    if (new RegExp(`^\\s*${column}\\s`, "im").test(body)) return true;
+  }
+  return SQLSERVER_DDL_STATEMENTS.some(
+    (s) =>
+      new RegExp(`COL_LENGTH\\('dbo\\.${table}', '${column}'\\)`, "i").test(s) &&
+      new RegExp(`ALTER TABLE dbo\\.${table} ADD ${column}\\b`, "i").test(s)
+  );
+}
+
+describe("SQL Server schema ladder — documents columns", () => {
+  it.each(DOCUMENT_COLUMNS)("declares documents.%s", (column) => {
+    expect(ladderDeclares("documents", column), `documents.${column}`).toBe(true);
+  });
+
+  it("adds the columns the documents panel needs through a guarded ALTER, not only a CREATE", () => {
+    // A database created before these columns existed only gains them from the
+    // ALTER. If a future edit moved one into the CREATE TABLE alone, an existing
+    // deployment would silently lose it — which is the staging failure.
+    for (const column of ["course_title", "report_status", "folder_path", "file_name"]) {
+      const alter = SQLSERVER_DDL_STATEMENTS.find((s) =>
+        new RegExp(`ALTER TABLE dbo\\.documents ADD ${column}\\b`, "i").test(s)
+      );
+      expect(alter, `ALTER for documents.${column}`).toBeDefined();
+      // Guarded, so re-running the ladder on a database that already has it is a
+      // no-op rather than an error that would abort the batch.
+      expect(alter).toMatch(new RegExp(`COL_LENGTH\\('dbo\\.documents', '${column}'\\) IS NULL`));
+    }
+  });
+
+  it("keeps the documents ALTERs ahead of any statement that selects the columns", () => {
+    // The ladder runs top to bottom on SQL Server. A statement that reads a
+    // column before it is added would fail on a fresh database — the ordering is
+    // part of the contract, not an implementation detail.
+    const indexOf = (needle: RegExp) =>
+      SQLSERVER_DDL_STATEMENTS.findIndex((s) => needle.test(s));
+    const createDocuments = indexOf(/CREATE TABLE dbo\.documents\b/i);
+    const addReportStatus = indexOf(/ALTER TABLE dbo\.documents ADD report_status\b/i);
+    expect(createDocuments).toBeGreaterThanOrEqual(0);
+    expect(addReportStatus).toBeGreaterThan(createDocuments);
+  });
+});

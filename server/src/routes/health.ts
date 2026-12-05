@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import { env } from "../config/env.js";
-import { isDbReady } from "../db/pool.js";
+import { isDbReady, getDbInitError } from "../db/pool.js";
 import { getDefaultOrganization, getLoginStats, getOrganizationBySlug } from "../db/queries.js";
 
 export const healthRouter = Router();
@@ -15,6 +15,11 @@ healthRouter.get("/", (_req, res) => {
     // the data (docs/plans/dual-db.md §11).
     dbMode: env.dbMode,
     uptime: process.uptime(),
+    // WHY the schema did not come up, when it did not. A bare `dbReady: false`
+    // is indistinguishable from "still warming up", and the symptom it produces
+    // downstream — "Invalid column name 'x'" — reads like a query bug rather
+    // than a migration that never ran. Null once init succeeds.
+    dbError: isDbReady() ? null : getDbInitError(),
   });
 });
 
