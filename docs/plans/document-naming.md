@@ -749,33 +749,38 @@ correctly show **no** marker.
 > `staff-attachments.md` §3.7. That section now describes history, not current behaviour — the
 > marker it introduced has been re-pointed here.
 
-> *"On the Documents screen, can you add a button next to Refresh that reads
-> 'Generate all'. This is only for Pending items and will generate all of the
-> documents one by one."*
+---
 
-**Shipped** in `client/src/pages/staff/StaffDocuments.tsx` — no server change; it drives the
-existing `POST /api/documents/:id/generate` per row.
+## 16. Generate all: confirmation, Status panel, polling and Stop (2026-12-05)
+
+> *"Yes, add a Status button and polling. Also, a confirmation such as 'Are you sure? This will
+> generate all documents one at a time. However, you can cancel at any time during the run.'"*
+
+**Shipped** in `client/src/pages/staff/StaffDocuments.tsx` — still no server change. It builds on
+§14 and closes the three gaps that section left open: no confirmation, no way to stop, and no
+progress beyond the button label.
 
 | # | Requirement |
 | --- | --- |
-| **R20** | A **Generate all** button sits next to **Refresh**. |
-| **R21** | It appears **only on the Pending tab** — not on Completed. |
-| **R22** | It generates every eligible pending row, **one at a time**. |
+| **R23** | **Generate all** opens a confirmation before any work starts. |
+| **R24** | A **Status** button reports the run — progress, and each row's outcome. |
+| **R25** | The page **polls** while a run is in flight, so row badges and the panel move on their own. |
+| **R26** | The run can be **stopped** at any time. |
 
 Decisions taken:
 
 | Question | Choice | Why |
 | --- | --- | --- |
-| Sequential or parallel? | **Sequential** | Each generation copies a template and edits a Google Doc. Twenty at once would hammer the Drive/Docs API, and a 429 partway through would leave no record of which rows went. One at a time also allows honest progress ("Generating 3 of 12…"). |
-| Which rows count as "pending"? | `status = 'Pending' AND document_id IS NULL` | A `Failed` row has **used up its one shot** (google-doc.md §16.2 R11), so asking would collect a 403 per row. Those are left for the admin override. |
-| What if one fails? | Record it, **continue** | One bad row must not strand the other eleven. The failures are listed by submission id and course after the run, and the list reloads either way. |
-| Hidden or disabled on Completed? | **Hidden** | It acts on pending rows; offering it while looking at Completed would generate documents the operator cannot see. |
+| What does the confirmation say? | *"Are you sure? This will generate N pending documents one at a time. However, you can cancel at any time during the run."* | A run copies real files into Drive, so it is never one click away — and the operator is told up front that it is reversible. |
+| Where does Status appear? | **Both tabs**, once a run exists | A run started on Pending is still worth watching after the operator switches to Completed. Hidden before the first run, so it never opens an empty panel. |
+| Poll or push? | **Poll** every 2s | Each `generate` is fire-and-forget server-side, so the row's final status only exists in the database. A poll is the smallest thing that can learn it, and 2s matches how long a generation actually takes. |
+| How does Stop reach the loop? | A **ref**, not state | `generateAll` closes over the render that started it, so a state read inside the loop would never see the click. |
+| What does Stop do to the row in flight? | **Nothing** — it finishes | The server cannot abort a copy already under way. Stop prevents the *next* row from starting, and the panel says "Stopped" rather than pretending the last row was cancelled. |
+| What happens to rows never started? | Stay **Pending** | They are untouched, so the next run picks them up. |
 
-The button is also **disabled** when nothing is eligible, so it never looks live and then does
-nothing, and it shows live progress while the run is in flight.
-
-**Verified live:** on Pending the header reads `Generate all` + `Refresh`; on Completed only
-`Refresh`; switching back restores it.
+**Verified live:** a 7-row run went Pending → all Completed with the panel and badges updating on
+their own ("Finished — 7 of 7 generated"). A 6-row run stopped immediately after the first
+dispatch ended "Stopped — 1 of 6 generated", with the other 5 still Pending and never sent.
 
 > *"For items before the change, how can I remove them?"*
 

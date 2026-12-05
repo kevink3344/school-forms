@@ -1245,6 +1245,52 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
 .modal-foot { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--border); }
 .modal-foot .spacer { flex: 1; }
 
+/* Bulk generation — the Generate all confirmation and its Status panel
+   (pages/staff/StaffDocuments.tsx). Kept beside the modal block because both are
+   modal content; the progress bar is the only new primitive. */
+.bulk-modal-hint { margin: 12px 0 0; font-size: 0.8125rem; color: var(--text-muted); }
+.bulk-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
+  padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff;
+  font-size: 0.6875rem; font-weight: 700; letter-spacing: 0;
+}
+.bulk-stop-button { color: var(--danger, #b93040); border-color: var(--danger-line, #eec6cb); }
+.bulk-stop-button:hover { background: var(--danger-tint, #fdeef0); color: var(--danger, #b93040); }
+.bulk-status-summary { margin-bottom: 16px; }
+.bulk-status-headline {
+  display: flex; align-items: center; gap: 8px; font-size: 0.875rem; font-weight: 600; margin-bottom: 8px;
+}
+.bulk-progress {
+  height: 6px; border-radius: 3px; background: var(--panel-bg); overflow: hidden;
+  border: 1px solid var(--border);
+}
+.bulk-progress-fill { height: 100%; background: var(--accent); transition: width .25s ease; }
+.bulk-status-counts {
+  display: flex; gap: 16px; margin-top: 8px; font-size: 0.75rem; color: var(--text-muted);
+}
+.bulk-status-counts span { display: inline-flex; align-items: center; gap: 4px; }
+.bulk-status-counts .bulk-count-bad { color: var(--danger, #b93040); font-weight: 600; }
+.bulk-status-list { display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.bulk-status-row {
+  display: flex; align-items: flex-start; gap: 10px; padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+.bulk-status-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.bulk-status-label { font-size: 0.8125rem; font-weight: 600; font-family: var(--font-mono); }
+.bulk-status-sub { font-size: 0.75rem; color: var(--text-muted); }
+.bulk-status-error {
+  font-size: 0.75rem; color: var(--danger, #b93040); word-break: break-word; margin-top: 2px;
+}
+.bulk-status-state {
+  font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; padding-top: 1px;
+}
+.bulk-icon { flex: none; margin-top: 1px; }
+.bulk-icon-done { color: var(--filled-fg, #1f7a45); }
+.bulk-icon-failed { color: var(--danger, #b93040); }
+.bulk-icon-queued {
+  width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--border);
+}
+
 /* Right slide-out drawer (Export) */
 /* Starts BELOW the banner and sits under it (z-index 100 vs the banner's 201),
    for the same reason the sidebar overlay does: the banner's comment says it is

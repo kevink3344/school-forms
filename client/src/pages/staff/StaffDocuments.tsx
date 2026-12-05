@@ -1,5 +1,15 @@
-import { useEffect, useState } from "react";
-import { ExternalLink, FileText, Printer, RefreshCw, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  ListChecks,
+  Printer,
+  RefreshCw,
+  Square,
+  X,
+} from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import type { DocumentRow } from "../../types";
 import { PageHead } from "../../components/layout";
@@ -45,6 +55,23 @@ export default function StaffDocuments() {
   // from `panelError` because a bulk run has no drawer open.
   const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   const [bulkError, setBulkError] = useState("");
+  // The confirmation shown before a bulk run starts, and the Status panel that
+  // reports on the run in flight (and on the one that just finished).
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  // What the run has produced so far, keyed by document row id. The list is
+  // polled while a run is in flight because each `generate` is fire-and-forget
+  // server-side: a row goes Pending → Completed/Failed on the server, and the
+  // only way the page learns that is to ask again.
+  const [outcomes, setOutcomes] = useState<Record<number, BulkOutcome>>({});
+  // Set when the operator stops the run, so the panel can say "cancelled" rather
+  // than "finished". The row already in flight is NOT aborted server-side — it
+  // finishes on its own — but no further rows are started.
+  const [cancelled, setCancelled] = useState(false);
+  // ★ The loop reads this ref, not `bulk`: `generateAll` closes over the state
+  // from the render that started it, so a state read inside the loop would never
+  // see the Stop click. A ref is the one value both the loop and the button share.
+  const cancelRef = useRef(false);
   // Bumped after a regenerate so the inline PDF preview re-fetches the freshly
   // generated snapshot.
   const [pdfRefreshKey, setPdfRefreshKey] = useState(0);
@@ -80,6 +107,9 @@ export default function StaffDocuments() {
   // A Completed row without one has nothing to print, and including it would
   // put an empty page in the middle of the packet.
   const printableRows = completedRows.filter((d) => !!d.document_id);
+  // The Status button only exists once there is a run to report on — before the
+  // first one it would open an empty panel.
+  const hasBulkReport = bulk !== null || Object.keys(outcomes).length > 0;
 
   /**
    * Generate every Pending row, ONE AT A TIME.
@@ -91,33 +121,107 @@ export default function StaffDocuments() {
    *
    * A failure is recorded and the run continues: one bad row must not strand the
    * other eleven. The list is reloaded at the end so the results are visible.
+   *
+   * ★ Cancellable. `cancelRef` is checked before each row, so Stop takes effect
+   * after the row already in flight — that row cannot be aborted server-side, and
+   * the panel says so rather than pretending it did not finish.
    */
   const generateAll = async () => {
     if (generatableRows.length === 0) return;
+    const queue = generatableRows;
+    cancelRef.current = false;
+    setCancelled(false);
     setBulkError("");
-    setBulk({ done: 0, total: generatableRows.length });
+    setOutcomes(Object.fromEntries(queue.map((r) => [r.id, { kind: "queued" as const }])));
+    setBulk({ done: 0, total: queue.length });
+
     const failures: string[] = [];
-    for (let i = 0; i < generatableRows.length; i++) {
-      const row = generatableRows[i];
+    let started = 0;
+    for (let i = 0; i < queue.length; i++) {
+      if (cancelRef.current) break;
+      const row = queue[i];
       try {
         await api.generateDocument(row.id);
+        started++;
+        // The POST answers as soon as the server has queued the work, so the row
+        // is "running" from here — the poll decides how it ends.
+        setOutcomes((prev) => ({ ...prev, [row.id]: { kind: "running" } }));
       } catch (err) {
+        const message = err instanceof ApiError ? err.message : "failed";
         failures.push(
-          `${row.public_id}${row.course_title ? ` (${row.course_title})` : ""}: ${
-            err instanceof ApiError ? err.message : "failed"
-          }`
+          `${row.public_id}${row.course_title ? ` (${row.course_title})` : ""}: ${message}`
         );
+        setOutcomes((prev) => ({ ...prev, [row.id]: { kind: "failed", error: message } }));
       }
-      setBulk({ done: i + 1, total: generatableRows.length });
+      setBulk({ done: i + 1, total: queue.length });
     }
-    setBulk(null);
+
     if (failures.length > 0) {
       setBulkError(
-        `${failures.length} of ${generatableRows.length} could not be started: ${failures.join("; ")}`
+        `${failures.length} of ${queue.length} could not be started: ${failures.join("; ")}`
       );
     }
+    // The list reloads either way; the poll below then follows the rows the
+    // server is still working on to their final status.
     load();
+    setBulk(null);
+    if (cancelRef.current) setCancelled(true);
   };
+
+  const stopBulk = () => {
+    cancelRef.current = true;
+  };
+
+  // What the Status panel may still be waiting on: rows the server has accepted
+  // but not yet finished. A row that errored on the POST is already settled.
+  const bulkWaiting = Object.entries(outcomes).filter(([, o]) => o.kind === "running").length;
+  // Poll only while a run is in flight or rows it started are still generating.
+  const bulkPolling = bulk !== null || bulkWaiting > 0;
+
+  /**
+   * Follow the run to completion. Each tick re-reads the list and folds the
+   * server's status into `outcomes`, so the panel and the row badges move
+   * together. Stops itself when nothing is left running and no loop is active.
+   */
+  useEffect(() => {
+    if (!bulkPolling) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const fresh = await api.listDocuments();
+        if (cancelled) return;
+        setRows(fresh);
+        setOutcomes((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [key, outcome] of Object.entries(prev)) {
+            if (outcome.kind !== "running") continue;
+            const match = fresh.find((d) => d.id === Number(key));
+            if (!match) continue;
+            if (match.status === "Completed") {
+              next[Number(key)] = { kind: "completed" };
+              changed = true;
+            } else if (match.status === "Failed") {
+              next[Number(key)] = { kind: "failed", error: match.error ?? "Generation failed" };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      } catch {
+        // A failed poll is not a failed run — the next tick asks again.
+      }
+      // Re-armed from the tick rather than from a state dependency, so a slow
+      // request can never stack two polls on top of each other.
+      if (!cancelled) timer = window.setTimeout(tick, BULK_POLL_MS);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [bulkPolling]);
 
   const openPanel = (row: DocumentRow) => {
     setSelected(row);
@@ -165,11 +269,12 @@ export default function StaffDocuments() {
                 Pending tab: it acts on pending rows, so offering it while looking
                 at Completed would generate documents the operator cannot see.
                 Disabled when there is nothing to generate, so the button never
-                looks live and then does nothing. */}
+                looks live and then does nothing. It opens a confirmation rather
+                than starting: a run copies real files into Drive. */}
             {tab === "pending" && (
               <button
                 className="secondary-button"
-                onClick={() => void generateAll()}
+                onClick={() => setConfirmBulk(true)}
                 disabled={bulk !== null || generatableRows.length === 0}
                 title={
                   generatableRows.length === 0
@@ -180,7 +285,25 @@ export default function StaffDocuments() {
                 }
               >
                 <FileText size={14} />
-                {bulk ? `Generating ${bulk.done} of ${bulk.total}…` : "Generate all"}
+                Generate all
+              </button>
+            )}
+            {/* Status — the run's progress and per-row outcome. Shown on both
+                tabs, because a run started on Pending is still worth watching
+                after the operator switches to Completed. */}
+            {hasBulkReport && (
+              <button
+                className="secondary-button"
+                onClick={() => setStatusOpen(true)}
+                title="Show the progress and outcome of the bulk generation run"
+              >
+                <ListChecks size={14} />
+                Status
+                {bulkWaiting > 0 && (
+                  <span className="bulk-badge" aria-label={`${bulkWaiting} still generating`}>
+                    {bulkWaiting}
+                  </span>
+                )}
               </button>
             )}
             {/* Print All — the Completed tab's documents on one printable sheet,
@@ -517,6 +640,234 @@ export default function StaffDocuments() {
       {printOpen && (
         <PrintAllSheet documents={printableRows} onClose={() => setPrintOpen(false)} />
       )}
+
+      {/* Generate all — confirmation. A run copies real files into Drive, so it
+          is never one click away, and the operator is told up front that it can
+          be stopped. */}
+      {confirmBulk && (
+        <div className="modal-overlay open" onClick={() => setConfirmBulk(false)}>
+          <div
+            className="modal"
+            style={{ width: "min(460px, 92vw)" }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bulk-confirm-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <h2 id="bulk-confirm-title">Generate all documents?</h2>
+              <button
+                className="icon-button close"
+                onClick={() => setConfirmBulk(false)}
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: 0 }}>
+                Are you sure? This will generate{" "}
+                <strong>
+                  {generatableRows.length} pending document
+                  {generatableRows.length === 1 ? "" : "s"}
+                </strong>{" "}
+                one at a time. However, you can cancel at any time during the run.
+              </p>
+              <p className="bulk-modal-hint">
+                Each document is copied from the form&apos;s template into the school&apos;s
+                Drive folder. Documents that fail are listed in the Status panel and can be
+                retried by an administrator.
+              </p>
+            </div>
+            <div className="modal-foot">
+              <div className="spacer" />
+              <button className="secondary-button" onClick={() => setConfirmBulk(false)}>
+                Cancel
+              </button>
+              <button
+                className="primary-button"
+                onClick={() => {
+                  setConfirmBulk(false);
+                  setStatusOpen(true);
+                  void generateAll();
+                }}
+              >
+                <FileText size={14} />
+                Generate all
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Status — the run in flight, or the one that just finished. */}
+      {statusOpen && (
+        <div className="modal-overlay open" onClick={() => setStatusOpen(false)}>
+          <div
+            className="modal"
+            style={{ width: "min(620px, 94vw)" }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bulk-status-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <h2 id="bulk-status-title">Bulk generation status</h2>
+              <button
+                className="icon-button close"
+                onClick={() => setStatusOpen(false)}
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <BulkStatusSummary
+                bulk={bulk}
+                outcomes={outcomes}
+                waiting={bulkWaiting}
+                cancelled={cancelled}
+              />
+              <div className="bulk-status-list">
+                {Object.entries(outcomes).map(([key, outcome]) => {
+                  const row = rows.find((d) => d.id === Number(key));
+                  return (
+                    <div className="bulk-status-row" key={key}>
+                      <BulkOutcomeIcon outcome={outcome} />
+                      <div className="bulk-status-main">
+                        <span className="bulk-status-label">
+                          {row?.public_id ?? `#${key}`}
+                          {row?.course_title ? ` · ${row.course_title}` : ""}
+                        </span>
+                        <span className="bulk-status-sub">
+                          {row?.student_name || "Unnamed submission"}
+                          {row?.school_name ? ` — ${row.school_name}` : ""}
+                        </span>
+                        {outcome.kind === "failed" && outcome.error && (
+                          <span className="bulk-status-error">{outcome.error}</span>
+                        )}
+                      </div>
+                      <span className="bulk-status-state">{BULK_OUTCOME_LABEL[outcome.kind]}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="modal-foot">
+              <span className="file-note" style={{ marginTop: 0 }}>
+                {bulk !== null
+                  ? "Documents are generated one at a time."
+                  : bulkWaiting > 0
+                    ? "Still generating — this panel updates on its own."
+                    : "This run is finished."}
+              </span>
+              <div className="spacer" />
+              <button className="secondary-button" onClick={() => setStatusOpen(false)}>
+                Close
+              </button>
+              {bulk !== null && (
+                <button className="secondary-button bulk-stop-button" onClick={stopBulk}>
+                  <Square size={14} />
+                  Stop
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// How often the run is polled, in ms. A generation copies a template and edits a
+// Doc, so it takes seconds, not milliseconds — asking more often would only add
+// load without making the panel any fresher.
+const BULK_POLL_MS = 2000;
+
+// One document row's place in the run. `running` is set when the server has
+// accepted the row; the poll moves it to `completed` or `failed`.
+type BulkOutcome =
+  | { kind: "queued" }
+  | { kind: "running" }
+  | { kind: "completed" }
+  | { kind: "failed"; error?: string };
+
+const BULK_OUTCOME_LABEL: Record<BulkOutcome["kind"], string> = {
+  queued: "Queued",
+  running: "Generating…",
+  completed: "Done",
+  failed: "Failed",
+};
+
+function BulkOutcomeIcon({ outcome }: { outcome: BulkOutcome }) {
+  switch (outcome.kind) {
+    case "completed":
+      return <CheckCircle2 size={16} className="bulk-icon bulk-icon-done" />;
+    case "failed":
+      return <AlertTriangle size={16} className="bulk-icon bulk-icon-failed" />;
+    case "running":
+      return <span className="spinner spinner-sm bulk-icon" />;
+    default:
+      return <span className="bulk-icon bulk-icon-queued" />;
+  }
+}
+
+function BulkStatusSummary({
+  bulk,
+  outcomes,
+  waiting,
+  cancelled,
+}: {
+  bulk: { done: number; total: number } | null;
+  outcomes: Record<number, BulkOutcome>;
+  waiting: number;
+  cancelled: boolean;
+}) {
+  const all = Object.values(outcomes);
+  const completed = all.filter((o) => o.kind === "completed").length;
+  const failed = all.filter((o) => o.kind === "failed").length;
+  const done = completed + failed;
+  const total = all.length;
+  const pct = total === 0 ? 0 : Math.round((done / total) * 100);
+
+  let headline: string;
+  if (bulk) {
+    headline = cancelled
+      ? `Stopped — ${bulk.done} of ${bulk.total} started`
+      : `Generating ${bulk.done} of ${bulk.total}…`;
+  } else if (waiting > 0) {
+    headline = `${waiting} document${waiting === 1 ? "" : "s"} still generating…`;
+  } else if (cancelled) {
+    headline = `Stopped — ${completed} of ${total} generated`;
+  } else {
+    headline = `Finished — ${completed} of ${total} generated`;
+  }
+
+  return (
+    <div className="bulk-status-summary">
+      <div className="bulk-status-headline">
+        {waiting > 0 && !bulk && <span className="spinner spinner-sm" />}
+        <span>{headline}</span>
+      </div>
+      <div
+        className="bulk-progress"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={done}
+        aria-label="Documents generated"
+      >
+        <div className="bulk-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="bulk-status-counts">
+        <span>
+          <CheckCircle2 size={13} /> {completed} done
+        </span>
+        <span className={failed > 0 ? "bulk-count-bad" : undefined}>
+          <AlertTriangle size={13} /> {failed} failed
+        </span>
+        <span>{total - done} remaining</span>
+      </div>
     </div>
   );
 }
