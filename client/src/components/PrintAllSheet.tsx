@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { api, ApiError } from "../lib/api";
 import { documentPackets, type DocumentPacket } from "../lib/documents";
 import type { DocumentRow } from "../types";
+
+// pdf.js does its parsing off the main thread; without a worker it falls back to
+// a fake one and renders slowly or not at all. Vite hands us the worker's URL.
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 // -----------------------------------------------------------------------------
 // Print All — every completed document, one printable packet per student.
@@ -30,6 +36,8 @@ interface PrintAllSheetProps {
 interface PageState {
   /** An object URL for the PDF bytes, once fetched. */
   url: string | null;
+  /** The rendered document, once the bytes are drawn. */
+  image: string | null;
   error: string | null;
 }
 
@@ -50,20 +58,22 @@ export function PrintAllSheet({ documents, onClose }: PrintAllSheetProps) {
     let cancelled = false;
     for (const packet of packets) {
       for (const doc of packet.documents) {
-        // ★ The PDF BYTES, not the endpoint URL. An <iframe> pointed at the
-        // endpoint renders Chrome's built-in PDF viewer, and that viewer is a
-        // plugin: printing the page prints the viewer's own chrome, not the
-        // document. An object URL of the same bytes is rendered as a document
-        // frame, which the print dialog prints as the page.
+        // Fetch the PDF bytes and draw the FIRST page of each document.
+        //
+        // ★ Not an <iframe>. Chrome's PDF viewer is a plugin with its own
+        // toolbar (zoom, page box, search), and that toolbar is part of the
+        // frame — so it showed above every document in the sheet and printed
+        // as part of the page. A canvas of the rendered page has no chrome at
+        // all, and the sheet's own toolbar is the only one left on screen.
         api
           .getDocumentPdf(doc.id)
-          .then((blob) => {
-            if (cancelled) return null;
+          .then(async (blob) => {
+            if (cancelled) return;
             const url = URL.createObjectURL(blob);
             urlsRef.current.push(url);
-            setPages((prev) => ({ ...prev, [doc.id]: { url, error: null } }));
-            setLoaded((n) => n + 1);
-            return url;
+            const image = await renderFirstPage(url);
+            if (cancelled) return;
+            setPages((prev) => ({ ...prev, [doc.id]: { url, image, error: null } }));
           })
           .catch((err: unknown) => {
             if (cancelled) return;
@@ -71,11 +81,14 @@ export function PrintAllSheet({ documents, onClose }: PrintAllSheetProps) {
               ...prev,
               [doc.id]: {
                 url: null,
+                image: null,
                 error:
                   err instanceof ApiError ? err.message : "This document could not be loaded for printing.",
               },
             }));
-            setLoaded((n) => n + 1);
+          })
+          .finally(() => {
+            if (!cancelled) setLoaded((n) => n + 1);
           });
       }
     }
@@ -156,8 +169,7 @@ function Packet({
 }: {
   packet: DocumentPacket;
   pages: Record<number, PageState>;
-}) {
-  return (
+}) {  return (
     <section className="print-packet">
       <header className="print-packet-head">
         <h3>{packet.studentName}</h3>
@@ -172,8 +184,11 @@ function Packet({
               {doc.course_title || "Untitled"}
               {(doc.report_status ?? doc.phase1_result) && ` — ${doc.report_status ?? doc.phase1_result}`}
             </figcaption>
-            {page?.url ? (
-              <iframe src={page.url} title={`${doc.course_title || "Document"} for ${packet.studentName}`} />
+            {page?.image ? (
+              <PrintPageCanvas
+                src={page.image}
+                alt={`${doc.course_title || "Document"} for ${packet.studentName}`}
+              />
             ) : page?.error ? (
               <div className="print-page-error">
                 {page.error}
@@ -189,4 +204,39 @@ function Packet({
       })}
     </section>
   );
+}
+
+// The page is drawn at this width and scaled to fit its container, so the
+// canvas stays crisp on screen and on paper without re-rendering on resize.
+const PAGE_RENDER_WIDTH = 1240;
+
+/**
+ * Draw the FIRST page of a PDF to a data URL.
+ *
+ * The sheet shows one page per document, so only page 1 is rendered — that is
+ * what the print sheet has always presented, and it keeps twenty documents from
+ * costing twenty full-document renders.
+ */
+async function renderFirstPage(objectUrl: string): Promise<string> {
+  const pdf = await pdfjsLib.getDocument(objectUrl).promise;
+  const page = await pdf.getPage(1);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: PAGE_RENDER_WIDTH / base.width });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("This browser cannot render the document for printing.");
+  // PDFs are transparent where they have no ink; without this the page prints
+  // as black-on-transparent and comes out unreadable.
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvas.toDataURL("image/png");
+}
+
+// The rendered page, scaled to the width of its figure. An <img> rather than a
+// live <canvas> so it reflows with the sheet and prints at the paper's width.
+function PrintPageCanvas({ src, alt }: { src: string; alt: string }) {
+  return <img className="print-page-img" src={src} alt={alt} />;
 }
