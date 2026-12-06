@@ -623,7 +623,7 @@ export function buildSwaggerSpec(req?: Request) {
       "/api/info": {
         get: {
           tags: ["System"],
-          summary: "Public app info (version + login mode override)",
+          summary: "Public app info (version + login mode override + platform label)",
           responses: {
             "200": {
               description: "App info",
@@ -634,6 +634,7 @@ export function buildSwaggerSpec(req?: Request) {
                     properties: {
                       version: { type: "string" },
                       loginModeOverride: { type: "string", nullable: true, example: "select" },
+                      platform: { type: "string", example: "sandbox" },
                     },
                   },
                 },

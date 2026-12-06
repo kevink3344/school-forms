@@ -156,6 +156,25 @@ export function AppShell({ children }: { children: ReactNode }) {
   // items don't flash away (see lib/settings).
   const [menuItems, setMenuItems] = useState<Record<MenuItemKey, string[] | null>>(defaultMenuItems);
 
+  // Deployment label (PLATFORM env var) shown beside the title so it is obvious
+  // at a glance which environment is on screen. Blank means no badge, and a
+  // failed read leaves it blank rather than showing a placeholder.
+  const [platform, setPlatform] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getInfo()
+      .then((info) => {
+        if (!cancelled) setPlatform((info.platform ?? "").trim());
+      })
+      .catch(() => {
+        // no badge if the read fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     api
@@ -279,6 +298,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="logo">
           <div className="logo-badge">SF</div>
           <span className="logo-text">School Forms</span>
+          {platform && (
+            <span className="platform-badge" title={`Environment: ${platform}`}>
+              {platform}
+            </span>
+          )}
         </div>
         <div className="actions">
           {/* ★ Deliberately NOT behind a menu_items key. Every other sidebar link

@@ -35,6 +35,8 @@ export function infoHandler(_req: Request, res: Response) {
   res.json({
     version: process.env.npm_package_version ?? "dev",
     loginModeOverride,
+    // Deployment label for the title badge; empty string hides the badge.
+    platform: env.platform,
   });
 }
 

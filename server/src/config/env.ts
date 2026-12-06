@@ -64,6 +64,10 @@ export const env = {
   // where Azure (or the user) starts the server from.
   clientDistPath: process.env.CLIENT_DIST_PATH ?? path.join(repoRoot, "client", "dist"),
 
+  // Deployment label shown as a badge beside the app title (e.g. "sandbox").
+  // Blank means no badge, so an ordinary deployment is unchanged.
+  platform: (process.env.PLATFORM ?? "").trim(),
+
   azureWebAppName: process.env.AZURE_WEBAPP_NAME ?? "school-forms-api",
   publicBaseUrl: process.env.PUBLIC_BASE_URL ?? "http://localhost:4000",
   apiBaseUrl: process.env.API_BASE_URL ?? "http://localhost:4000",

@@ -394,11 +394,17 @@ export const api = {
     });
   },
 
-  // Public app info — reports the version + whether LOGIN_MODE is overridden.
-  async getInfo(): Promise<{ version: string; loginModeOverride: LoginMode | null }> {
-    return request<{ version: string; loginModeOverride: LoginMode | null }>("/api/info", {
-      auth: false,
-    });
+  // Public app info — reports the version, whether LOGIN_MODE is overridden,
+  // and the deployment label (PLATFORM) shown as a badge beside the title.
+  async getInfo(): Promise<{
+    version: string;
+    loginModeOverride: LoginMode | null;
+    platform?: string;
+  }> {
+    return request<{ version: string; loginModeOverride: LoginMode | null; platform?: string }>(
+      "/api/info",
+      { auth: false }
+    );
   },
 
   // -------------------------------------------------------------------------
