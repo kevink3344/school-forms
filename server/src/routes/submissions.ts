@@ -227,22 +227,67 @@ async function authorizedSearchFieldId(req: Request): Promise<number | null> {
 // request cannot use the dropdown to probe a hidden answer.
 async function authorizedAnswerFilter(
   req: Request
-): Promise<{ answerFieldId: number | null; answerValue: string | null }> {
-  const none = { answerFieldId: null, answerValue: null };
-  const rawField = req.query.answer_field_id ? Number(req.query.answer_field_id) : NaN;
-  if (!Number.isInteger(rawField) || rawField <= 0) return none;
+): Promise<{
+  answerFieldId: number | null;
+  answerFieldIdByForm: Record<number, number> | null;
+  answerValue: string | null;
+}> {
+  const none = { answerFieldId: null, answerFieldIdByForm: null, answerValue: null };
   const value = req.query.answer_value ? String(req.query.answer_value).slice(0, 500) : "";
   if (!value) return none;
   const formId = req.query.form_id ? Number(req.query.form_id) : NaN;
-  if (!Number.isInteger(formId) || formId <= 0) return none;
+  const rawField = req.query.answer_field_id ? Number(req.query.answer_field_id) : NaN;
+
+  // "All forms": the caller sends one field id per form, because the field id is
+  // per form and a single id names a column most rows do not have. Each pair is
+  // authorized against ITS OWN form's visible columns, exactly as the single id
+  // is below; a form whose id the caller may not see is dropped, never widened.
+  if (!Number.isInteger(formId) || formId <= 0) {
+    const byForm = await authorizedAnswerFieldsByForm(req);
+    return byForm ? { answerFieldId: null, answerFieldIdByForm: byForm, answerValue: value } : none;
+  }
+
+  if (!Number.isInteger(rawField) || rawField <= 0) return none;
   const visible = filterColumnsForRole(
     await getExportColumns(formId),
     req.user!.role,
     req.user!.role === "admin"
   );
   return visible.some((c) => c.key === `field_${rawField}`)
-    ? { answerFieldId: rawField, answerValue: value }
+    ? { answerFieldId: rawField, answerFieldIdByForm: null, answerValue: value }
     : none;
+}
+
+// The per-form half of `authorizedAnswerFilter`. Returns null when the request
+// carries no usable map, so the caller falls back to "no filter" rather than to
+// a half-applied one.
+async function authorizedAnswerFieldsByForm(
+  req: Request
+): Promise<Record<number, number> | null> {
+  const raw = req.query.answer_field_id_by_form;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+
+  const out: Record<number, number> = {};
+  for (const [formKey, fieldValue] of Object.entries(parsed as Record<string, unknown>)) {
+    const formId = Number(formKey);
+    const fieldId = Number(fieldValue);
+    if (!Number.isInteger(formId) || formId <= 0) continue;
+    if (!Number.isInteger(fieldId) || fieldId <= 0) continue;
+    const visible = filterColumnsForRole(
+      await getExportColumns(formId),
+      req.user!.role,
+      req.user!.role === "admin"
+    );
+    if (visible.some((c) => c.key === `field_${fieldId}`)) out[formId] = fieldId;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 // -----------------------------------------------------------------------------
@@ -333,8 +378,12 @@ submissionsRouter.get("/answer-values", requireAuth, requireRoles("staff", "cdm_
       res.status(403).json({ error: "Forbidden: no access to this field" });
       return;
     }
-    const { answerFieldId: _ignoredField, answerValue: _ignoredValue, ...filters } =
-      await submissionFiltersFrom(req);
+    const {
+      answerFieldId: _ignoredField,
+      answerFieldIdByForm: _ignoredFieldByForm,
+      answerValue: _ignoredValue,
+      ...filters
+    } = await submissionFiltersFrom(req);
     res.json(await listSubmissionAnswerValues({ ...filters, fieldId }));
   } catch (err) {
     next(err);

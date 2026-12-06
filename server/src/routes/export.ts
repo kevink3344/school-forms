@@ -75,6 +75,21 @@ exportRouter.get("/preview", requireAuth, requireRoles("staff", "cdm_contact", "
       ? rawAnswerFieldId
       : null;
 
+    // The per-form half of the exact-answer filter ("All forms"): this preview is
+    // one form's, so only its own entry applies. Absent means this form does not
+    // ask the question, and no row can hold the answer.
+    const answerFieldIdByForm = (() => {
+      const raw = req.query.answer_field_id_by_form;
+      if (typeof raw !== "string" || !raw.trim()) return null;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const fieldId = Number(parsed?.[String(formId)]);
+        return columns.some((c) => c.field_id === fieldId) ? { [formId]: fieldId } : null;
+      } catch {
+        return null;
+      }
+    })();
+
     const submissions = await listSubmissions({
       organizationId: req.user!.organization_id,
       schoolId,
@@ -83,7 +98,10 @@ exportRouter.get("/preview", requireAuth, requireRoles("staff", "cdm_contact", "
       q,
       qFieldId,
       answerFieldId,
-      answerValue: answerFieldId ? answerValue : null,
+      answerFieldIdByForm,
+      // A per-form map with no entry for this form still means "filtered": the
+      // list endpoint drops this form's rows, so the preview must too.
+      answerValue: answerFieldId || answerFieldIdByForm ? answerValue : null,
       viewer: req.user!,
     });
     const rows = await buildExportRows(columns, submissions);

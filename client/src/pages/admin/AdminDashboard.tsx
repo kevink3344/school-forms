@@ -7,7 +7,7 @@ import { PageHead } from "../../components/layout";
 import { Toggle } from "../../components/Toggle";
 import ExportModal from "../../components/ExportModal";
 import ColumnsDrawer from "../../components/ColumnsDrawer";
-import SubmissionsGrid, { ColumnEditBar, courseChoiceFieldId, useCourseChoiceFields, useSubmissionDocuments } from "../../components/SubmissionsGrid";
+import SubmissionsGrid, { ColumnEditBar, courseChoiceFieldId, courseChoiceFieldIdsByForm, useCourseChoiceFields, useSubmissionDocuments } from "../../components/SubmissionsGrid";
 import { DocumentsDrawer } from "../../components/DocumentsDrawer";
 import { useDocumentsEnabled } from "../../lib/useDocumentsEnabled";
 import { useSubmissionGrid } from "../../lib/useSubmissionGrid";
@@ -129,6 +129,17 @@ export default function AdminDashboard() {
   // identical grid rather than a copy of it. `extrasLoading` covers the frame
   // where the form changed but its columns have not arrived yet.
   // ---------------------------------------------------------------------------
+  // With "All forms" the exact-answer filter needs one field id PER form: the
+  // field id is per form, so a single id names a column most rows do not have
+  // and the filter silently matches nothing. Resolved here, above the grid hook
+  // that consumes it. Memoised on `courseChoiceFields` so the object identity the
+  // hook keys on is stable across renders.
+  const courseChoiceFields = useCourseChoiceFields(selectableFormIds);
+  const courseChoiceIdsByForm = useMemo(
+    () => courseChoiceFieldIdsByForm(courseChoiceFields),
+    [courseChoiceFields]
+  );
+
   const {
     availableColumns,
     visibleColumns,
@@ -154,6 +165,7 @@ export default function AdminDashboard() {
     schoolId: filters.school_id ? Number(filters.school_id) : undefined,
     q: filters.q || undefined,
     qFieldId: filters.q_field_id ? Number(filters.q_field_id) : undefined,
+    answerFieldIdByForm: formId ? undefined : courseChoiceIdsByForm,
     answerValue: filters.course_choice || undefined,
   });
 
@@ -168,10 +180,6 @@ export default function AdminDashboard() {
   // server only returns rows that actually hold the answer).
   // ---------------------------------------------------------------------------
   const courseChoiceId = courseChoiceFieldId(availableColumns);
-  // With "All forms" the field id has to be resolved per form, from that form's
-  // own columns — the hook reads each form's export preview and returns only the
-  // forms that actually ask the question.
-  const courseChoiceFields = useCourseChoiceFields(selectableFormIds);
   const courseChoiceFormIds = useMemo(
     () => [...courseChoiceFields].filter(([, id]) => id > 0).map(([formId]) => formId),
     [courseChoiceFields]
@@ -276,6 +284,7 @@ export default function AdminDashboard() {
         q: filters.q || undefined,
         q_field_id: filters.q_field_id ? Number(filters.q_field_id) : undefined,
         answer_field_id: courseChoiceId || undefined,
+        answer_field_id_by_form: formId ? undefined : courseChoiceIdsByForm,
         answer_value: filters.course_choice || undefined,
         archived: filters.archived,
       })
@@ -288,7 +297,7 @@ export default function AdminDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [filters.school_id, filters.form_id, filters.status, filters.q, filters.q_field_id, filters.course_choice, courseChoiceId, filters.archived, reloadKey]);
+  }, [filters.school_id, filters.form_id, filters.status, filters.q, filters.q_field_id, filters.course_choice, courseChoiceId, courseChoiceIdsByForm, filters.archived, reloadKey]);
 
   // What the list above cannot tell us. A filtered list is the wrong instrument
   // for reporting its own omissions: with archived rows hidden they are absent by

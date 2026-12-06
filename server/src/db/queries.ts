@@ -2055,6 +2055,12 @@ export interface SubmissionListFilters {
   // The field `answerValue` is matched against. Authorized by the route against
   // the caller's visible columns before it gets here, the same way `qFieldId` is.
   answerFieldId?: number | null;
+  // "All forms": the same exact-answer filter, with one field id PER form, so a
+  // row is matched against its OWN form's column. The field id is per form, so a
+  // single `answerFieldId` under "All forms" names a column most rows do not
+  // have and the filter silently matches nothing. Authorized per form by the
+  // route, exactly as `answerFieldId` is.
+  answerFieldIdByForm?: Record<number, number> | null;
   // The viewer, so the private-form rule narrows the rows (docs/plans/public-
   // private-forms.md §7.2). ★ It lives HERE, in the shared filter object, rather
   // than in the list handler alone: `submissionArchiveCounts` reads the same
@@ -2073,6 +2079,13 @@ export interface SubmissionListFilters {
  * `LEFT JOIN dbo.schools sch ON sch.id = s.school_id`, because the search term
  * matches the school name.
  */
+export function submissionFilterClauses(params: SubmissionListFilters): {
+  clauses: string[];
+  p: Record<string, unknown>;
+} {
+  return buildSubmissionFilters(params);
+}
+
 function buildSubmissionFilters(params: SubmissionListFilters): {
   clauses: string[];
   p: Record<string, unknown>;
@@ -2123,6 +2136,30 @@ function buildSubmissionFilters(params: SubmissionListFilters): {
         ` OR CAST(sva.value AS NVARCHAR(MAX)) LIKE @answerValuePattern ESCAPE '\\'))`
     );
     p.answerFieldId = params.answerFieldId;
+    p.answerValue = params.answerValue;
+    p.answerValuePattern = `%"${params.answerValue.replace(/[\\%_\[]/g, (m) => `\\${m}`)}"%`;
+  } else if (params.answerFieldIdByForm && params.answerValue && Object.keys(params.answerFieldIdByForm).length) {
+    // One field id per form: the row's own form picks the id it is matched
+    // against, so a form that does not ask the question simply never matches.
+    // The pairs are bound as parameters — never interpolated — and the escaping
+    // matches the single-field branch above.
+    const pairs = Object.entries(params.answerFieldIdByForm).map(([formId, fieldId], i) => {
+      // Typed explicitly: a bare `(@p1, @p2)` VALUES row infers int for both, and
+      // `s.form_id` is bigint — an implicit int→bigint comparison on the outer
+      // column defeats the index seek.
+      p[`answerFormId${i}`] = Number(formId);
+      p[`answerFieldIdForForm${i}`] = fieldId;
+      return `(CAST(@answerFormId${i} AS BIGINT), CAST(@answerFieldIdForForm${i} AS INT))`;
+    });
+    clauses.push(
+      `EXISTS (SELECT 1 FROM dbo.submission_values sva` +
+        ` JOIN (VALUES ${pairs.join(", ")}) AS answer_fields(form_id, field_id)` +
+        ` ON answer_fields.field_id = sva.field_id` +
+        ` WHERE sva.submission_id = s.id` +
+        ` AND answer_fields.form_id = s.form_id` +
+        ` AND (sva.value = @answerValue` +
+        ` OR CAST(sva.value AS NVARCHAR(MAX)) LIKE @answerValuePattern ESCAPE '\\'))`
+    );
     p.answerValue = params.answerValue;
     p.answerValuePattern = `%"${params.answerValue.replace(/[\\%_\[]/g, (m) => `\\${m}`)}"%`;
   }

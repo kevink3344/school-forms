@@ -121,6 +121,12 @@ export interface SubmissionGridOptions {
   qFieldId?: number;
   /** Exact-answer filter: the field it applies to (`field_N`'s id). */
   answerFieldId?: number;
+  /**
+   * With "all forms": the exact-answer field id per form, so each row is matched
+   * against its OWN form's Course Choice #1 column. A single `answerFieldId`
+   * names one form's field and would drop every other form's rows.
+   */
+  answerFieldIdByForm?: Record<number, number>;
   /** Exact-answer filter: the answer a row must hold. */
   answerValue?: string;
 }
@@ -168,6 +174,7 @@ export function useSubmissionGrid({
   q,
   qFieldId,
   answerFieldId,
+  answerFieldIdByForm,
   answerValue,
 }: SubmissionGridOptions): SubmissionGridState {
   const [preview, setPreview] = useState<ExportPreview | null>(null);
@@ -323,7 +330,9 @@ export function useSubmissionGrid({
             school_id: schoolId,
             q,
             q_field_id: qFieldId,
-            answer_field_id: answerFieldId,
+            // Each form is narrowed by ITS OWN field id; the single-id form would
+            // ask form B about form A's column and return nothing.
+            answer_field_id: answerFieldIdByForm?.[id] ?? answerFieldId,
             answer_value: answerValue,
           })
           .then(
@@ -353,7 +362,7 @@ export function useSubmissionGrid({
     return () => {
       cancelled = true;
     };
-  }, [allFormsKey, status, schoolId, q, qFieldId, answerFieldId, answerValue]);
+  }, [allFormsKey, status, schoolId, q, qFieldId, answerFieldId, answerFieldIdByForm, answerValue]);
 
   const availableColumns = useMemo<ExportColumn[]>(() => preview?.columns ?? [], [preview]);
   const visibleColumns = useMemo(

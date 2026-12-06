@@ -927,6 +927,11 @@ export const api = {
   // `answer_field_id` + `answer_value` are the exact-answer filter behind the
   // dashboard's "Course Choice #1" dropdown. Both are sent or neither: the server
   // ignores one without the other, because half a filter narrows nothing.
+  //
+  // The field id is per form, so with "All forms" a single id names a column that
+  // most rows do not have. `answer_field_id_by_form` carries one id per form
+  // instead, and the server matches a row against its OWN form's id (the same
+  // per-row resolution the grid's Course Choice column uses).
   async listSubmissions(params: {
     school_id?: number;
     form_id?: number;
@@ -936,6 +941,7 @@ export const api = {
     q?: string;
     q_field_id?: number;
     answer_field_id?: number;
+    answer_field_id_by_form?: Record<number, number>;
     answer_value?: string;
     archived?: boolean;
   } = {}): Promise<SubmissionRow[]> {
@@ -951,6 +957,10 @@ export const api = {
     }
     if (params.answer_field_id && params.answer_value) {
       qs.set("answer_field_id", String(params.answer_field_id));
+      qs.set("answer_value", params.answer_value);
+    }
+    if (params.answer_field_id_by_form && params.answer_value) {
+      qs.set("answer_field_id_by_form", JSON.stringify(params.answer_field_id_by_form));
       qs.set("answer_value", params.answer_value);
     }
     if (params.archived) qs.set("archived", "1");
@@ -1347,6 +1357,7 @@ export const api = {
     q?: string;
     q_field_id?: number;
     answer_field_id?: number;
+    answer_field_id_by_form?: Record<number, number>;
     answer_value?: string;
   }): Promise<ExportPreview> {
     const qs = new URLSearchParams({ form_id: String(params.form_id) });
@@ -1358,6 +1369,10 @@ export const api = {
     }
     if (params.answer_field_id && params.answer_value) {
       qs.set("answer_field_id", String(params.answer_field_id));
+      qs.set("answer_value", params.answer_value);
+    }
+    if (params.answer_field_id_by_form && params.answer_value) {
+      qs.set("answer_field_id_by_form", JSON.stringify(params.answer_field_id_by_form));
       qs.set("answer_value", params.answer_value);
     }
     return request<ExportPreview>(`/api/export/preview?${qs.toString()}`, { auth: true });

@@ -118,6 +118,25 @@ export function courseChoiceFieldId(columns: Pick<ExportColumn, "key" | "label">
   return match ? fieldIdFromKey(match.key) : 0;
 }
 
+/**
+ * The per-form field ids for the exact-answer filter, keyed by form id.
+ *
+ * The field id is per form, so with "All forms" one id cannot describe the
+ * column: an answer filter carrying form A's id matches nothing on form B, and
+ * the whole list comes back unfiltered. Each row is instead matched against its
+ * own form's id — the same per-row resolution the Course Choice column uses.
+ * Forms that do not ask the question are omitted, so their rows never match.
+ */
+export function courseChoiceFieldIdsByForm(
+  fields: Map<number, number>
+): Record<number, number> {
+  const out: Record<number, number> = {};
+  for (const [formId, fieldId] of fields) {
+    if (fieldId > 0) out[formId] = fieldId;
+  }
+  return out;
+}
+
 // The Course Choice #1 field of a form the caller has not loaded columns for —
 // the "All forms" case, where the dropdown's options are gathered from every
 // form that asks the question. The field id is per form, so each form's own id
