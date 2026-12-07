@@ -214,7 +214,11 @@ const PAGE_RENDER_WIDTH = 1240;
  * costing twenty full-document renders.
  */
 async function renderFirstPage(objectUrl: string): Promise<string> {
-  const pdf = await pdfjsLib.getDocument(objectUrl).promise;
+  // `isEvalSupported: false` keeps pdf.js from compiling its font/colour
+  // functions with `new Function()`. The app's Content-Security-Policy has no
+  // `'unsafe-eval'`, so that compile throws and the whole document fails to
+  // load; the interpreted path renders the same page.
+  const pdf = await pdfjsLib.getDocument({ url: objectUrl, isEvalSupported: false }).promise;
   const page = await pdf.getPage(1);
   const base = page.getViewport({ scale: 1 });
   const viewport = page.getViewport({ scale: PAGE_RENDER_WIDTH / base.width });

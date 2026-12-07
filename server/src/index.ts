@@ -48,14 +48,19 @@ app.set("trust proxy", 1);
 //     shell cannot be framed by ANOTHER origin. That is exactly what the
 //     sandbox does: the Azure Web App is framed by the portal's sandbox host,
 //     so the whole page renders as Chrome's "This content is blocked" card.
-//   - `default-src 'self'` without a `frame-src` blocks the `blob:` PDFs the
-//     Print All sheet renders, so every page of the printout says "blocked".
+//   - `script-src 'self'` without `'wasm-unsafe-eval'` blocks the WebAssembly
+//     compile pdf.js does in its worker, so the Print All sheet loads every
+//     document and then reports "This document could not be loaded for
+//     printing." `connect-src` without `blob:` blocks the worker's fetch of the
+//     blob: URL the sheet hands it, which fails the same way.
 //
 // `frame-ancestors` is therefore removed rather than widened to one host: the
 // sandbox host is per-deployment, and the app already relies on its own auth
 // (bearer token + httpOnly refresh cookie) rather than on framing for safety.
 // API responses keep every other default. `frame-src blob:` is what the print
 // sheet needs; `object-src 'none'` stays, since nothing here uses <object>.
+// `'wasm-unsafe-eval'` permits WebAssembly only — it does NOT enable `eval()`
+// or `new Function()`, which stay blocked.
 // -----------------------------------------------------------------------------
 app.use(
   helmet({
@@ -64,6 +69,8 @@ app.use(
         ...helmet.contentSecurityPolicy.getDefaultDirectives(),
         "frame-ancestors": null,
         "frame-src": ["'self'", "blob:"],
+        "script-src": ["'self'", "'wasm-unsafe-eval'"],
+        "connect-src": ["'self'", "blob:"],
       },
     },
     // The CSP directive above is the modern control; this legacy header would
