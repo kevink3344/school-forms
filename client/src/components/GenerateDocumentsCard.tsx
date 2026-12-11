@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileText, Folder, Lock, Pencil, Plus } from "lucide-react";
+import { AlertCircle, FileText, Folder, Lock, Pencil, Plus } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { DocumentEditDrawer } from "./DocumentEditDrawer";
 import { CopyPathButton } from "./CopyPathButton";
@@ -191,15 +191,30 @@ export function GenerateDocumentsCard({
 
   return (
     <div className="card">
-      <div className="card-head">
-        <h3>Generate Document</h3>
-        <span className="sub">
-          Each row produces its own Google Doc, filled from this submission&rsquo;s answers.
-        </span>
-        <span className="lock-tag" style={{ marginLeft: "auto" }}>
+      <div className="card-head card-head-with-hint">
+        {/* Title and subtitle stack in one column, so the subtitle sits directly
+            under the title instead of running alongside it. The Staff-only tag is
+            a sibling of that column, not of the title, so it pins to the top
+            right of the header rather than being pushed down by the subtitle. */}
+        <div className="card-head-titles">
+          <h3>Generate Document</h3>
+          <span className="sub">
+            Each row produces its own Google Doc, filled from this submission&rsquo;s answers.
+          </span>
+        </div>
+        <span className="lock-tag">
           <Lock size={12} />
           Staff only
         </span>
+        {/* Sets the expectation BEFORE the click: generation is fire-and-forget
+            and takes several seconds, and the row's spinner is the only thing
+            that changes while it runs. In the HEADER rather than the body so it
+            reads as a property of the whole panel — on its own full-width line,
+            under the title block. */}
+        <div className="doc-generate-hint" role="note">
+          <AlertCircle size={14} aria-hidden="true" />
+          <span>Documents could take between 5-10 seconds to be generated.</span>
+        </div>
       </div>
       <div className="card-body">
         {/* "Where is it saved?" — answered where the staff member is standing

@@ -468,6 +468,30 @@ p { margin: 0; }
 }
 .doc-copy-btn:hover { border-color: var(--accent); color: var(--accent-strong); }
 
+/* "Documents could take between 5-10 seconds…" — the expectation set before the
+   Generate click. Lives in the card HEADER (see `card-head-with-hint`), so it
+   reads as a property of the whole panel rather than of the first control.
+   Bold, and red like the app's other danger text, because it is a caution about
+   a slow operation — but with no background or border: a full alert block in a
+   header would outweigh the title it sits under. The colour alone carries no
+   meaning; the icon and the words do, so it stays legible for a colour-blind
+   reader. */
+.card-head-with-hint { flex-wrap: wrap; row-gap: 8px; align-items: flex-start; }
+/* Title over subtitle, in one column. `min-width: 0` lets a long subtitle wrap
+   instead of forcing the header wider than the card. */
+.card-head-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+/* The lock tag is a sibling of that column, so `margin-left: auto` pins it to
+   the TOP right of the header — the header is align-items: flex-start — rather
+   than letting the subtitle push it down. */
+.card-head-with-hint .lock-tag { margin-left: auto; flex-shrink: 0; }
+.doc-generate-hint {
+  flex-basis: 100%;
+  display: flex; align-items: flex-start; gap: 6px;
+  margin: 0; font-size: 0.8125rem; font-weight: 700; line-height: 1.4;
+  color: var(--danger, #b93040);
+}
+.doc-generate-hint svg { flex-shrink: 0; margin-top: 2px; }
+
 /* The "this row has already produced a document" notice in the Document drawer.
    Body size and --text, not the 12px --text-muted of `.muted-note`: it is a
    sentence explaining why the fields below are locked, so it has to be read
