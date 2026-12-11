@@ -468,6 +468,17 @@ p { margin: 0; }
 }
 .doc-copy-btn:hover { border-color: var(--accent); color: var(--accent-strong); }
 
+/* The "this row has already produced a document" notice in the Document drawer.
+   Body size and --text, not the 12px --text-muted of `.muted-note`: it is a
+   sentence explaining why the fields below are locked, so it has to be read
+   rather than skimmed, and at 12px --text-muted on --card-bg falls just under
+   the 4.5:1 AA contrast floor. The field labels keep the muted caption style,
+   so the notice still reads as the primary explanation. */
+.doc-generated-note {
+  font-size: 0.875rem; line-height: 1.5; color: var(--text);
+}
+.doc-generated-note strong { font-weight: 600; word-break: break-all; }
+
 /* ===== Documents action in the Submissions grid =====
    The row's primary action ("Documents") with the submission's document names
    listed underneath it, so staff can see what exists without opening the drawer.

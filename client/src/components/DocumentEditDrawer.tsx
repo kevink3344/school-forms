@@ -122,7 +122,13 @@ export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged }: Do
 
         <div className="drawer-body">
           {generated && (
-            <p className="muted-note" style={{ marginLeft: 0, marginBottom: 14 }}>
+            /* Its own class, not `.muted-note`: this is a full sentence the
+               reader must take in ("you cannot change this"), not a caption.
+               The shared note is 12px and --text-muted, which on this drawer's
+               --card-bg measures about 4.3:1 — under the 4.5:1 AA floor at this
+               size. Body size in the normal text colour clears it comfortably,
+               and keeps the field labels below visibly secondary. */
+            <p className="doc-generated-note" style={{ marginTop: 0, marginBottom: 14 }}>
               This row has already produced a document, so its details can no longer be changed.
               {doc.file_name && (
                 <>

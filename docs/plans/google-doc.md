@@ -955,6 +955,33 @@ carries **Retry** — see §16.2 R11.)
   `Pending`, and lets the existing poll (§9.3, `anyPendingDocument`) advance it to
   `Completed`/`Failed`. **View PDF** reuses the existing `PdfViewerDrawer` and
   `api.getDocumentPdfSrc(id)`.
+- **Busy feedback.** Generation takes a few seconds, so the row's whole action
+  cell is replaced by a `role="status"` spinner while the request is in flight —
+  "Generating…" for a fresh row, "Regenerating…" for a used one — and the
+  View PDF / Regenerate / Edit controls come back when it settles. The spinner is
+  checked **before** the row's state, not nested inside the pending-only branch:
+  it used to be, so Regenerate/Retry on an already-`Met`/`Completed` row (the
+  common case for an admin) gave no feedback at all and looked like a lost click.
+- **The spinner lasts for the JOB, not the request.** Generation is
+  fire-and-forget — the route answers with the row as `Pending` in well under a
+  second — so a spinner tied to the HTTP call blinked once and vanished while the
+  Google Doc was still being built. The card therefore tracks the rows it has
+  started (`startedIds`) and keeps them busy until the parent's poll (§9.3)
+  reports the row no longer `Pending` (Completed or Failed); the mark is also
+  dropped on error and when the server answers with an already-finished row, so
+  it can never strand a spinner.
+  - ★ **`Pending` alone does NOT mean "generating".** A row is *created* Pending —
+    that is the state meaning "waiting for someone to press Generate" — so a busy
+    check on `status === "Pending"` hides the Generate button on every freshly
+    added row and shows a spinner for work nobody started. Only a row this card
+    started (`startedIds`) is busy; a Pending row that was never started shows its
+    Generate control.
+  - ★ **The poll must live in EVERY host of this card.** The card only re-reads
+    once, when the generate call returns — which always sees `Pending`. The
+    detail page polls (§9.3), but the grid's Documents drawer is a separate host,
+    and without its own poll the drawer showed "Generating…" indefinitely. Both
+    hosts now run the same 3-second poll while any row is `Pending`; a new host
+    must do the same.
 - **One-shot controls (R11).** The right-hand cell is drawn from
   `canGenerateDocument(doc, user.role)` (the same predicate the server enforces):
   an unused row shows **Generate** to everyone; a used row shows only **View PDF**

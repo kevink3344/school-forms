@@ -68,6 +68,29 @@ export function DocumentsDrawer({ publicId, onClose }: DocumentsDrawerProps) {
     };
   }, [publicId]);
 
+  // While a document row is still Pending, poll quietly so the drawer advances to
+  // the final state (Completed / Failed) on its own.
+  //
+  // ★ Without this the drawer showed "Generating…" forever. The detail page has
+  // the same poll, but the drawer is opened from the GRID, not from that page —
+  // and the card only re-reads once, when the generate call returns. Generation
+  // is fire-and-forget, so that single read always sees `Pending` and nothing
+  // ever read it again. Same interval and same reasoning as
+  // StaffSubmissionDetail's poll: a transient error must not strand the spinner.
+  const anyPendingDocument = detail?.documents?.some((d) => d.status === "Pending") ?? false;
+  useEffect(() => {
+    if (!publicId || !anyPendingDocument) return;
+    const timer = window.setInterval(() => {
+      api
+        .getSubmission(publicId)
+        .then(setDetail)
+        .catch(() => {
+          // Keep polling; the next tick may succeed.
+        });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [publicId, anyPendingDocument]);
+
   // The card calls this after every write (add / generate / regenerate / edit /
   // remove). Re-reading the whole submission is what the detail page does, and it
   // keeps the folder path and capabilities in step with the rows.

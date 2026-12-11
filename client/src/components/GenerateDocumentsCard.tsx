@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileText, Folder, Lock, Pencil, Plus } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { DocumentEditDrawer } from "./DocumentEditDrawer";
@@ -70,6 +70,15 @@ export function GenerateDocumentsCard({
   // Per-row busy/error state, keyed by document id, so one row's failure renders
   // under THAT row instead of as a page-level banner.
   const [busyId, setBusyId] = useState<number | null>(null);
+  // Rows whose generation has been STARTED but not yet finished, keyed by id.
+  //
+  // ★ Separate from `busyId` on purpose. `busyId` only covers the HTTP call, and
+  // generation is fire-and-forget: the route returns the row as `Pending` in well
+  // under a second, so a spinner tied to `busyId` blinked once and vanished while
+  // the Google Doc was still being built. This set keeps the spinner up until the
+  // row the click started is no longer `Pending` — the parent's poll (§9.3)
+  // delivers that, and `onChanged` re-reads immediately after the call.
+  const [startedIds, setStartedIds] = useState<Set<number>>(new Set());
   const [rowError, setRowError] = useState<Record<number, string>>({});
   // The row open in the edit drawer, if any.
   const [editing, setEditing] = useState<DocumentRow | null>(null);
@@ -127,14 +136,58 @@ export function GenerateDocumentsCard({
     setBusyId(id);
     clearRowError(id);
     try {
-      await action();
+      const updated = await action();
+      // Mark the row as in progress BEFORE the refresh lands, so the spinner is
+      // already up when the row comes back `Pending` — and drop the mark if the
+      // server answered with a finished row, so a no-op cannot strand it.
+      if (updated.status === "Pending") {
+        setStartedIds((prev) => new Set(prev).add(id));
+      } else {
+        setStartedIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
       onChanged();
     } catch (err) {
+      setStartedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       setRowErrorFor(id, err instanceof ApiError ? err.message : fallbackError);
     } finally {
       setBusyId(null);
     }
   };
+
+  // A row is "working" while its request is in flight, or while a generation this
+  // card STARTED has not finished.
+  //
+  // ★ Not simply `status === "Pending"`. A row is created Pending — that is the
+  // state that MEANS "waiting for someone to press Generate" — so treating every
+  // Pending row as busy hid the Generate button on every freshly added row and
+  // showed a spinner for work nobody had asked for. `startedIds` is what
+  // distinguishes "generating" from "not generated yet".
+  const isWorking = (doc: DocumentRow) => busyId === doc.id || startedIds.has(doc.id);
+
+  // Retire a started row once it is no longer Pending (Completed or Failed), so
+  // the set cannot grow across a long session. Done in an effect rather than
+  // during render: `documents` is the parent's state, and mutating ours while
+  // rendering it would be a render-phase side effect.
+  useEffect(() => {
+    if (!startedIds.size) return;
+    const finished = documents.filter((d) => startedIds.has(d.id) && d.status !== "Pending");
+    if (!finished.length) return;
+    setStartedIds((prev) => {
+      const next = new Set(prev);
+      for (const d of finished) next.delete(d.id);
+      return next;
+    });
+  }, [documents, startedIds]);
 
   return (
     <div className="card">
@@ -206,7 +259,7 @@ export function GenerateDocumentsCard({
             )}
 
             {documents.map((doc) => {
-              const busy = busyId === doc.id;
+              const busy = isWorking(doc);
               const used = documentIsUsed(doc);
               // One-shot (R11): an unused row needs `generate`; a used-up row
               // needs the Overwrite capability.
@@ -218,76 +271,95 @@ export function GenerateDocumentsCard({
                   <td data-label="Status">{doc.report_status || doc.phase1_result || "—"}</td>
                   <td data-label="Generate">
                     <div className="doc-generate-actions">
-                      {awaitingGeneration &&
-                        (busy ? (
-                          <span className="muted-note" style={{ marginLeft: 0 }}>
-                            <span className="spinner spinner-sm" aria-hidden="true" /> Generating…
-                          </span>
-                        ) : mayGenerate ? (
-                          <button
-                            type="button"
-                            className="badge-button"
-                            aria-label={`Generate document for ${doc.course_title || "this row"}`}
-                            onClick={() =>
-                              void runRowAction(
-                                doc.id,
-                                () => api.generateDocument(doc.id),
-                                "Could not generate this document"
-                              )
-                            }
-                          >
-                            <FileText size={12} /> Generate
-                          </button>
-                        ) : null)}
-
-                      {doc.document_id && (
-                        <button
-                          type="button"
-                          className="badge-button"
-                          aria-label={`View PDF for ${doc.course_title || "this row"}`}
-                          onClick={() => onViewPdf(doc)}
+                      {/* Busy FIRST, whatever the row's state. The spinner used
+                          to be nested inside `awaitingGeneration`, so a row that
+                          was already Used (Met / Completed, or a Failed row) showed
+                          no feedback at all while Regenerate / Retry ran — the
+                          button just sat there and looked like the click was lost.
+                          Generation takes a few seconds, so the control is replaced
+                          by the spinner rather than merely disabled. */}
+                      {busy ? (
+                        <span
+                          className="muted-note"
+                          style={{ marginLeft: 0 }}
+                          role="status"
+                          aria-live="polite"
                         >
-                          View PDF
-                        </button>
-                      )}
+                          <span className="spinner spinner-sm" aria-hidden="true" />{" "}
+                          {/* A row that already had a file is being replaced;
+                              anything else is a first generation (a Failed row
+                              being retried still reads "Generating…", which is
+                              what its Retry button promised). */}
+                          {doc.document_id ? "Regenerating…" : "Generating…"}
+                        </span>
+                      ) : (
+                        <>
+                          {awaitingGeneration &&
+                            (mayGenerate ? (
+                              <button
+                                type="button"
+                                className="badge-button"
+                                aria-label={`Generate document for ${doc.course_title || "this row"}`}
+                                onClick={() =>
+                                  void runRowAction(
+                                    doc.id,
+                                    () => api.generateDocument(doc.id),
+                                    "Could not generate this document"
+                                  )
+                                }
+                              >
+                                <FileText size={12} /> Generate
+                              </button>
+                            ) : null)}
 
-                      {/* The Overwrite capability (R11): the only way to
-                          generate a row that has already been used up. */}
-                      {canOverwrite && used && (
-                        <button
-                          type="button"
-                          className="badge-button"
-                          disabled={busy}
-                          aria-label={`Regenerate document for ${doc.course_title || "this row"}`}
-                          onClick={() =>
-                            void runRowAction(
-                              doc.id,
-                              () => api.regenerateDocument(doc.id),
-                              "Could not regenerate this document"
-                            )
-                          }
-                        >
-                          {doc.status === "Failed" ? "Retry" : "Regenerate"}
-                        </button>
-                      )}
+                          {doc.document_id && (
+                            <button
+                              type="button"
+                              className="badge-button"
+                              aria-label={`View PDF for ${doc.course_title || "this row"}`}
+                              onClick={() => onViewPdf(doc)}
+                            >
+                              View PDF
+                            </button>
+                          )}
 
-                      {/* The pencil sits after the Generate control, so the
-                          row reads "do the thing, or change the thing".
-                          An UNGENERATED row is editable by anyone who can
-                          generate; a GENERATED row is admin-only, because the
-                          drawer's only action there is Remove (which trashes the
-                          Drive file) — see document-naming.md §13. */}
-                      {(used ? canOverwrite : canEdit) && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          disabled={busy}
-                          aria-label={`Edit ${doc.course_title || "this row"}`}
-                          title={used ? "Manage this document" : "Edit this row"}
-                          onClick={() => setEditing(doc)}
-                        >
-                          <Pencil size={14} />
-                        </button>
+                          {/* The Overwrite capability (R11): the only way to
+                              generate a row that has already been used up. */}
+                          {canOverwrite && used && (
+                            <button
+                              type="button"
+                              className="badge-button"
+                              aria-label={`Regenerate document for ${doc.course_title || "this row"}`}
+                              onClick={() =>
+                                void runRowAction(
+                                  doc.id,
+                                  () => api.regenerateDocument(doc.id),
+                                  "Could not regenerate this document"
+                                )
+                              }
+                            >
+                              {doc.status === "Failed" ? "Retry" : "Regenerate"}
+                            </button>
+                          )}
+
+                          {/* The pencil sits after the Generate control, so the
+                              row reads "do the thing, or change the thing".
+                              An UNGENERATED row is editable by anyone who can
+                              generate; a GENERATED row is admin-only, because the
+                              drawer's only action there is Remove (which trashes the
+                              Drive file) — see document-naming.md §13. */}
+                          {(used ? canOverwrite : canEdit) && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`Edit ${doc.course_title || "this row"}`}
+                              title={used ? "Manage this document" : "Edit this row"}
+                              onClick={() => setEditing(doc)}
+                            >
+                              <Pencil size={14} />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
 
