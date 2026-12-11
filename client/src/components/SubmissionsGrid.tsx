@@ -174,6 +174,104 @@ export function useCourseChoiceFields(formIds: number[]): Map<number, number> {
 }
 
 /**
+ * The Course Choice #1 dropdown's data: which forms ask the question, each one's
+ * field id, whether to offer the filter at all, and the answers the current
+ * filter selects.
+ *
+ * Shared by the admin dashboard and the staff queue so the two cannot disagree
+ * about when the filter exists. It is offered whenever the selected form asks
+ * the question — or, with "All forms", whenever ANY selectable form does — for
+ * every role the server lets see that field. The options are the answers the
+ * rows actually hold under the other filters (never the form's configured option
+ * list), so an option that selects nothing is never offered.
+ */
+export function useCourseChoiceFilter(options: {
+  formId: number;
+  formIds: number[];
+  schoolId?: number;
+  status?: string;
+  q?: string;
+  qFieldId?: number;
+  /** The chosen answer. Excluded from the options read: narrowing to it must not
+   *  leave it as the only thing selectable, with no way back to "All". */
+  value: string;
+  /** Bumped to re-read the options after a write (e.g. a delete). */
+  reloadKey?: number;
+}): {
+  offered: boolean;
+  fieldId: number;
+  fieldIdByForm: Map<number, number>;
+  options: string[];
+} {
+  const { formId, formIds, schoolId, status, q, qFieldId, reloadKey } = options;
+  const fields = useCourseChoiceFields(formIds);
+  const fieldId = fields.get(formId) ?? 0;
+  const formIdsKey = formIds.join(",");
+  // The per-form ids as a value, not a Map: `fields` is a NEW Map on every
+  // render, so using it as an effect dependency re-ran the options read on every
+  // render and its `setAnswers` scheduled the next one — an endless update loop
+  // that left the page on "Loading submissions…" forever. This string only
+  // changes when an id actually changes.
+  const fieldIdsKey = [...fields].map(([id, fid]) => `${id}:${fid}`).join(",");
+
+  const offered = formId ? fieldId > 0 : [...fields.values()].some((id) => id > 0);
+
+  const [answers, setAnswers] = useState<string[]>([]);
+  useEffect(() => {
+    // Parsed from the stable key rather than read off `fields`, so the effect's
+    // identity depends only on the ids — see `fieldIdsKey` above.
+    const byForm = new Map(
+      fieldIdsKey
+        .split(",")
+        .filter(Boolean)
+        .map((pair) => {
+          const [id, fid] = pair.split(":").map(Number);
+          return [id, fid] as [number, number];
+        })
+    );
+    const ids = formId
+      ? fieldId
+        ? [formId]
+        : []
+      : [...byForm].filter(([, fid]) => fid > 0).map(([id]) => id);
+    if (!ids.length) {
+      setAnswers([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      ids.map((id) =>
+        api
+          .listSubmissionAnswerValues({
+            form_id: id,
+            field_id: formId ? fieldId : byForm.get(id) ?? 0,
+            school_id: schoolId,
+            status,
+            q,
+            q_field_id: formId ? qFieldId : undefined,
+          })
+          // One unreadable form must not blank the list for the others.
+          .catch(() => [] as string[])
+      )
+    )
+      .then((lists) => {
+        if (cancelled) return;
+        setAnswers([...new Set(lists.flat())].sort((a, b) => a.localeCompare(b)));
+      })
+      .catch(() => {
+        // An empty list is the honest failure here: the dropdown still offers
+        // "All", and the grid below is unaffected.
+        if (!cancelled) setAnswers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [formId, fieldId, formIdsKey, fieldIdsKey, schoolId, status, q, qFieldId, reloadKey]);
+
+  return { offered, fieldId, fieldIdByForm: fields, options: answers };
+}
+
+/**
  * The documents each submission holds, keyed by public id — the list under the
  * grid's Documents button ("Math I (Met), Spanish I (Not Met)").
  *

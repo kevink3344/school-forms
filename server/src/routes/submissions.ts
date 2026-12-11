@@ -369,11 +369,13 @@ submissionsRouter.get("/answer-values", requireAuth, requireRoles("staff", "cdm_
     // The field must be one this caller can see on that form — the same
     // authorization the list applies to `answer_field_id`, so the dropdown can
     // never be used to enumerate a hidden column's answers.
-    const visible = filterColumnsForRole(
-      await getExportColumns(formId),
-      req.user!.role,
-      req.user!.role === "admin"
-    );
+    //
+    // ★ Staff-only columns are included, because the caller's ROLE is what
+    // decides them: `filterColumnsForRole` keeps a staff-only column whose access
+    // list names this role. Passing `false` here made a staff-only Course Choice
+    // #1 invisible to staff even when it was granted to them, so the dropdown
+    // 403'd and silently vanished — while an admin, who sees every column, got it.
+    const visible = filterColumnsForRole(await getExportColumns(formId), req.user!.role, true);
     if (!visible.some((c) => c.key === `field_${fieldId}`)) {
       res.status(403).json({ error: "Forbidden: no access to this field" });
       return;

@@ -7,7 +7,7 @@ import { PageHead } from "../../components/layout";
 import { Toggle } from "../../components/Toggle";
 import ExportModal from "../../components/ExportModal";
 import ColumnsDrawer from "../../components/ColumnsDrawer";
-import SubmissionsGrid, { ColumnEditBar, courseChoiceFieldId, courseChoiceFieldIdsByForm, useCourseChoiceFields, useSubmissionDocuments } from "../../components/SubmissionsGrid";
+import SubmissionsGrid, { ColumnEditBar, courseChoiceFieldId, courseChoiceFieldIdsByForm, useCourseChoiceFilter, useSubmissionDocuments } from "../../components/SubmissionsGrid";
 import { DocumentsDrawer } from "../../components/DocumentsDrawer";
 import { useDocumentsEnabled } from "../../lib/useDocumentsEnabled";
 import { useSubmissionGrid } from "../../lib/useSubmissionGrid";
@@ -134,10 +134,19 @@ export default function AdminDashboard() {
   // and the filter silently matches nothing. Resolved here, above the grid hook
   // that consumes it. Memoised on `courseChoiceFields` so the object identity the
   // hook keys on is stable across renders.
-  const courseChoiceFields = useCourseChoiceFields(selectableFormIds);
+  const courseChoice = useCourseChoiceFilter({
+    formId,
+    formIds: selectableFormIds,
+    schoolId: filters.school_id ? Number(filters.school_id) : undefined,
+    status: filters.status || undefined,
+    q: filters.q || undefined,
+    qFieldId: filters.q_field_id ? Number(filters.q_field_id) : undefined,
+    value: filters.course_choice,
+    reloadKey,
+  });
   const courseChoiceIdsByForm = useMemo(
-    () => courseChoiceFieldIdsByForm(courseChoiceFields),
-    [courseChoiceFields]
+    () => courseChoiceFieldIdsByForm(courseChoice.fieldIdByForm),
+    [courseChoice.fieldIdByForm]
   );
 
   const {
@@ -171,63 +180,15 @@ export default function AdminDashboard() {
 
   // ---------------------------------------------------------------------------
   // Course Choice #1. The column sits immediately left of Actions, and the
-  // filter lives in the filter bar beside Status.
-  //
-  // The field is found by its LABEL on the selected form. With "All forms" there
-  // is no single form to look the label up on, so the field is looked up on every
-  // selectable form instead: the filter is offered as soon as ANY of them asks the
-  // question, and it then narrows to the rows whose own form asks it too (the
-  // server only returns rows that actually hold the answer).
+  // filter lives in the filter bar beside Status. The field is found by its
+  // LABEL on the selected form — with "All forms", on every selectable form —
+  // and its options are the answers the current filter selects. Both come from
+  // the shared hook, so the staff queue offers the identical filter.
   // ---------------------------------------------------------------------------
   const courseChoiceId = courseChoiceFieldId(availableColumns);
-  const courseChoiceFormIds = useMemo(
-    () => [...courseChoiceFields].filter(([, id]) => id > 0).map(([formId]) => formId),
-    [courseChoiceFields]
-  );
   // The filter is offered when the selected form asks the question, or — with
   // "All forms" — when ANY selectable form does.
-  const courseChoiceOffered = formId ? courseChoiceId > 0 : courseChoiceFormIds.length > 0;
-  const [courseChoiceOptions, setCourseChoiceOptions] = useState<string[]>([]);
-  // The options are re-read on every filter change except the choice itself: an
-  // option that selects nothing is a dead end, so the list has to describe the
-  // rows on screen — but narrowing it to the chosen answer would leave that
-  // answer as the only thing selectable, with no way back to "All". With "All
-  // forms" the options are the union of every form that asks the question.
-  useEffect(() => {
-    const formIds = formId ? (courseChoiceId ? [formId] : []) : courseChoiceFormIds;
-    if (!formIds.length) {
-      setCourseChoiceOptions([]);
-      return;
-    }
-    let cancelled = false;
-    Promise.all(
-      formIds.map((id) =>
-        api
-          .listSubmissionAnswerValues({
-            form_id: id,
-            field_id: formId ? courseChoiceId : courseChoiceFields.get(id) ?? 0,
-            school_id: filters.school_id ? Number(filters.school_id) : undefined,
-            status: filters.status || undefined,
-            q: filters.q || undefined,
-            q_field_id: formId && filters.q_field_id ? Number(filters.q_field_id) : undefined,
-          })
-          .catch(() => [] as string[])
-      )
-    )
-      .then((lists) => {
-        if (cancelled) return;
-        const merged = [...new Set(lists.flat())].sort((a, b) => a.localeCompare(b));
-        setCourseChoiceOptions(merged);
-      })
-      .catch(() => {
-        // An empty list is the honest failure here: the dropdown still offers
-        // "All", and the grid below is unaffected.
-        if (!cancelled) setCourseChoiceOptions([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [formId, courseChoiceId, courseChoiceFormIds, courseChoiceFields, filters.school_id, filters.status, filters.q, filters.q_field_id, reloadKey]);
+  const courseChoiceOffered = courseChoice.offered;
 
   // The columns the search can be narrowed to. The grid hook has already loaded
   // them for the selected form; with "All forms" there is no single form to
@@ -560,7 +521,7 @@ export default function AdminDashboard() {
               onChange={(e) => setFilter("course_choice", e.target.value)}
             >
               <option value="">All choices</option>
-              {courseChoiceOptions.map((o) => (
+              {courseChoice.options.map((o) => (
                 <option key={o} value={o}>
                   {o}
                 </option>
@@ -671,8 +632,8 @@ export default function AdminDashboard() {
           edit={edit}
           columnEdit={columnEdit}
           courseChoice={
-            courseChoiceId || courseChoiceFormIds.length
-              ? { fieldId: courseChoiceId, fieldIdByForm: courseChoiceFields }
+            courseChoice.offered
+              ? { fieldId: courseChoiceId, fieldIdByForm: courseChoice.fieldIdByForm }
               : undefined
           }
           documents={

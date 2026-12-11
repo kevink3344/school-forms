@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Columns3, Download, Archive } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
@@ -8,7 +8,7 @@ import { PageHead } from "../../components/layout";
 import { Toggle } from "../../components/Toggle";
 import ExportModal from "../../components/ExportModal";
 import ColumnsDrawer from "../../components/ColumnsDrawer";
-import SubmissionsGrid, { ColumnEditBar, useSubmissionDocuments } from "../../components/SubmissionsGrid";
+import SubmissionsGrid, { ColumnEditBar, courseChoiceFieldIdsByForm, useCourseChoiceFilter, useSubmissionDocuments } from "../../components/SubmissionsGrid";
 import { DocumentsDrawer } from "../../components/DocumentsDrawer";
 import { useDocumentsEnabled } from "../../lib/useDocumentsEnabled";
 import { useSubmissionGrid } from "../../lib/useSubmissionGrid";
@@ -53,6 +53,10 @@ export default function StaffQueue() {
   // for this form yet" for a school that plainly has submissions, with no
   // control on screen to widen the scope again.
   const [formFilter, setFormFilter] = useState("");
+  // The Course Choice #1 exact-answer filter. Offered whenever the selected form
+  // asks that question, resolved by the same shared hook the admin dashboard
+  // uses — so staff and School Contacts get the dropdown too, not only admins.
+  const [courseChoice, setCourseChoice] = useState("");
   // Archived submissions are put away, not deleted — so the queue has to be able
   // to show them, and has to SAY how many it is hiding. Staff are the people who
   // notice a submission they were working on has gone; this is the two controls
@@ -129,6 +133,52 @@ export default function StaffQueue() {
 
   const formId = formFilter ? Number(formFilter) : 0;
 
+  // ★ The auto-select in the forms effect below must not fire before the FIRST
+  // list request. It re-runs that request with a form filter, so the caller sees
+  // "All forms" (loading with no form) and then a scoped list, and on a school
+  // whose only form has no submissions of its own the page settles on "No
+  // submissions for this form yet" — a claim about the data that the first,
+  // unfiltered request had already disproved. This holds the grid until the form
+  // list is known, so the first request is the one the auto-select would make.
+  //
+  // Declared up here, with the other state, because the hooks below run in
+  // render order and must not read a `const` that is still in its temporal dead
+  // zone (that throws, and a throwing render retries forever).
+  const [formsResolved, setFormsResolved] = useState(false);
+
+  // Only published forms are offered in the Forms dropdown — drafts are still
+  // being written and archived forms have been retired, so neither is a sensible
+  // "form" to scope the queue to. Submissions belonging to an unpublished form
+  // are still reachable: they stay in the queue under "All forms". The
+  // auto-select above deliberately keys off the *unfiltered* list so that one
+  // live form beside an archived one does not silently scope the queue and hide
+  // the archived form's submissions.
+  //
+  // Declared here rather than below because the Course Choice filter resolves
+  // its field ids across exactly this list.
+  const selectable = selectableForms(forms);
+  const selectableIds = selectable.map((f) => f.id);
+
+
+  // Course Choice #1: which forms ask the question, each one's field id, and the
+  // answers the current filter selects. The same hook the admin dashboard uses,
+  // so the filter exists for every role the server lets see that column.
+  const courseChoiceFilter = useCourseChoiceFilter({
+    formId,
+    formIds: selectableIds,
+    status: statusFilter || undefined,
+    value: courseChoice,
+    reloadKey,
+  });
+  // Memoised on the Map, not rebuilt per render: this object is an effect
+  // dependency of the list request, and a fresh object each render would re-run
+  // that effect (and its `setLoading(true)`) forever — the page never left
+  // "Loading submissions…". The Map itself is stable between loads.
+  const courseChoiceIdsByForm = useMemo(
+    () => courseChoiceFieldIdsByForm(courseChoiceFilter.fieldIdByForm),
+    [courseChoiceFilter.fieldIdByForm]
+  );
+
   // Column choice, the picker selection and inline editing — identical to the
   // admin dashboard because it is literally the same code. School Contacts and
   // staff each keep their own selection: the store is keyed on the user, so one
@@ -139,6 +189,8 @@ export default function StaffQueue() {
     hiddenBase,
     valuesByPublicId,
     fieldMeta,
+    valuesByFormId,
+    fieldMetaByFormId,
     extrasLoading,
     pickerOpen,
     openPicker,
@@ -148,16 +200,14 @@ export default function StaffQueue() {
     toggleAll,
     edit,
     columnEdit,
-  } = useSubmissionGrid({ formId, status: statusFilter || undefined });
-
-  // ★ The auto-select in the forms effect below must not fire before the FIRST
-  // list request. It re-runs that request with a form filter, so the caller sees
-  // "All forms" (loading with no form) and then a scoped list, and on a school
-  // whose only form has no submissions of its own the page settles on "No
-  // submissions for this form yet" — a claim about the data that the first,
-  // unfiltered request had already disproved. This holds the grid until the form
-  // list is known, so the first request is the one the auto-select would make.
-  const [formsResolved, setFormsResolved] = useState(false);
+  } = useSubmissionGrid({
+    formId,
+    formIds: selectableIds,
+    status: statusFilter || undefined,
+    answerFieldId: formId ? courseChoiceFilter.fieldId : undefined,
+    answerFieldIdByForm: formId ? undefined : courseChoiceIdsByForm,
+    answerValue: courseChoice || undefined,
+  });
 
   useEffect(() => {
     // Wait for the form list: the auto-select below can change `formFilter`, and
@@ -173,6 +223,13 @@ export default function StaffQueue() {
       .listSubmissions({
         ...(statusFilter ? { status: statusFilter } : {}),
         ...(formFilter ? { form_id: Number(formFilter) } : {}),
+        ...(courseChoiceFilter.fieldId
+          ? { answer_field_id: courseChoiceFilter.fieldId }
+          : {}),
+        ...(!formId && courseChoice
+          ? { answer_field_id_by_form: courseChoiceIdsByForm }
+          : {}),
+        ...(courseChoice ? { answer_value: courseChoice } : {}),
         archived: showArchived,
       })
       .then((s) => {
@@ -196,7 +253,7 @@ export default function StaffQueue() {
     return () => {
       cancelled = true;
     };
-  }, [statusFilter, formFilter, showArchived, reloadKey, formsResolved]);
+  }, [statusFilter, formFilter, courseChoice, courseChoiceFilter.fieldId, courseChoiceIdsByForm, showArchived, reloadKey, formsResolved]);
 
   // What the list above cannot tell us — a filtered list is the wrong instrument
   // for reporting its own omissions, because with the archived rows hidden they
@@ -252,15 +309,6 @@ export default function StaffQueue() {
       cancelled = true;
     };
   }, []);
-
-  // Only published forms are offered in the Forms dropdown — drafts are still
-  // being written and archived forms have been retired, so neither is a sensible
-  // "form" to scope the queue to. Submissions belonging to an unpublished form
-  // are still reachable: they stay in the queue under "All forms". The
-  // auto-select above deliberately keys off the *unfiltered* list so that one
-  // live form beside an archived one does not silently scope the queue and hide
-  // the archived form's submissions.
-  const selectable = selectableForms(forms);
 
   // ★ The private forms this account cannot read. When the queue is empty, these
   // are the likeliest reason: their school's submissions are filed under a form
@@ -360,12 +408,39 @@ export default function StaffQueue() {
             <select
               id="sq-form"
               value={formFilter}
-              onChange={(e) => setFormFilter(e.target.value)}
+              onChange={(e) => {
+                setFormFilter(e.target.value);
+                // A course choice belongs to one form's field, so it cannot
+                // survive a form change — the new form's options are a different
+                // list (the same rule the admin dashboard applies).
+                setCourseChoice("");
+              }}
             >
               <option value="">All forms</option>
               {selectable.map((f) => (
                 <option key={f.id} value={f.id}>
                   {formLabel(f)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        {/* Course Choice #1 — an exact match on the form's own Course Choice #1
+            answer, offered to every role the server lets see that column. The
+            options are the answers the rows actually hold under the other
+            filters, so the list can never offer one that selects nothing. */}
+        {courseChoiceFilter.offered && (
+          <div className="filter-group">
+            <label htmlFor="sq-course-choice">Course Choice #1</label>
+            <select
+              id="sq-course-choice"
+              value={courseChoice}
+              onChange={(e) => setCourseChoice(e.target.value)}
+            >
+              <option value="">All choices</option>
+              {courseChoiceFilter.options.map((o) => (
+                <option key={o} value={o}>
+                  {o}
                 </option>
               ))}
             </select>
@@ -473,10 +548,20 @@ export default function StaffQueue() {
           hiddenBase={hiddenBase}
           valuesByPublicId={valuesByPublicId}
           fieldMeta={fieldMeta}
+          valuesByFormId={valuesByFormId}
+          fieldMetaByFormId={fieldMetaByFormId}
           onOpen={openSubmission}
           submissionPath={(publicId) => `/staff/${publicId}`}
           edit={edit}
           columnEdit={columnEdit}
+          courseChoice={
+            courseChoiceFilter.offered
+              ? {
+                  fieldId: formId ? courseChoiceFilter.fieldId : 0,
+                  fieldIdByForm: courseChoiceFilter.fieldIdByForm,
+                }
+              : undefined
+          }
           documents={
             documentsEnabled
               ? { byPublicId: documentsByPublicId, onOpen: setDocumentsFor }
