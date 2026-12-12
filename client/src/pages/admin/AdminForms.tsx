@@ -289,23 +289,18 @@ export default function AdminForms() {
               {visibleForms.map((f) => (
                 <tr key={f.id} style={{ opacity: f.status === "archived" ? 0.6 : undefined }}>
                   <td className="cell-strong" data-label="Title">
-                    <FormIdBadge id={f.id} />
-                    {/* The title is the row's link into the designer, matching the
-                        grids elsewhere (SubmissionsGrid, WebhookLog,
-                        StaffDocuments), which all wrap the name in
-                        `<Link className="link-name">`.
-
-                        A real <Link>, not a click handler on the <tr>: the row also
-                        carries Publish / Archive / Delete, so a row-wide handler
-                        would fire when someone was aiming at a button — and a
-                        `<td onClick>` is not keyboard-reachable, so the title would
-                        be reachable by mouse only.
-
-                        The badge stays OUTSIDE the anchor so its own "Form ID n"
-                        tooltip and chip styling are not underlined on hover; it is
-                        the number an Apps Script is configured with, not part of
-                        the link text. */}
+                    {/* The badge and the title share ONE flex row. They used to
+                        be siblings in the <td>, which is not a flex container, so
+                        the inline badge and the block-level title span wrapped
+                        onto two lines and the number sat above the name. The
+                        wrapper is the flex row; the badge and the link are its
+                        two children.
+                        <FormIdBadge> stays OUTSIDE the anchor so its own "Form ID
+                        n" tooltip and chip styling are not underlined on hover;
+                        it is the number an Apps Script is configured with, not
+                        part of the link text. */}
                     <span className="form-title-cell">
+                      <FormIdBadge id={f.id} />
                       <Link className="link-name" to={`/admin/forms/${f.id}`} title={f.title}>
                         {f.title}
                       </Link>

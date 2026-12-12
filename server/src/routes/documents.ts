@@ -11,9 +11,9 @@ import {
 } from "../db/documents.js";
 import { generateDocument, regenerateDocument, getDocumentPdf } from "../google/docs.js";
 import { trashDriveFile } from "../google/drive-upload.js";
-import { getSetting, getSubmissionById } from "../db/queries.js";
+import { getSetting, getSubmissionById, getForm } from "../db/queries.js";
 import { createDocumentSchema, updateDocumentSchema } from "../schemas.js";
-import { canGenerateDocument } from "../db/schema.js";
+import { canGenerateDocument, resolveDocOptions } from "../db/schema.js";
 import {
   documentsEnabledFor,
   canGenerateDocuments,
@@ -102,6 +102,49 @@ documentsRouter.get("/", requireAuth, requireRoles("staff", "cdm_contact", "admi
 });
 
 // -----------------------------------------------------------------------------
+// Validate a row's inputs against the FORM's own document options
+// (docs/plans/per-form-document-options.md D10).
+//
+// The Status list is per form now, so `report_status` can no longer be a static
+// enum in the Zod schema — a Gov form accepts `Selected` / `Not Selected` while
+// a CDM form accepts `Met` / `Not Met`. This is the gate; the client is a
+// convenience and is never trusted. Returns an error message, or null when the
+// inputs are acceptable.
+//
+// A stored value that is no longer in the list is still accepted on UPDATE: an
+// admin can edit a form's options while a Pending row holds the old value, and
+// refusing to save that row would strand it (§5.3). The check is on the VALUE
+// BEING WRITTEN, and only when it differs from what is already stored.
+// -----------------------------------------------------------------------------
+async function documentInputError(
+  formId: number,
+  input: { course_title: string; report_status: string },
+  current?: { course_title: string | null; report_status: string | null }
+): Promise<string | null> {
+  const form = await getForm(formId);
+  const options = resolveDocOptions(form);
+  for (const option of options) {
+    const value =
+      option.key === "course_title" ? input.course_title : input.report_status;
+    if (option.required && !value.trim()) {
+      return `${option.label} is required`;
+    }
+    if (option.kind === "text" && option.max_length && value.length > option.max_length) {
+      return `${option.label} must be ${option.max_length} characters or fewer`;
+    }
+    if (option.kind === "select" && option.options?.length) {
+      const unchanged =
+        current &&
+        (option.key === "course_title" ? current.course_title : current.report_status) === value;
+      if (!unchanged && !option.options.includes(value)) {
+        return `${option.label} must be one of: ${option.options.join(", ")}`;
+      }
+    }
+  }
+  return null;
+}
+
+// -----------------------------------------------------------------------------
 // STAFF: POST /api/documents — create a row in the Generate Document panel.
 // One row = one pending document, carrying the Course Title staff typed and the
 // Status they picked (docs/plans/google-doc.md §16.6). The row starts Pending and
@@ -132,6 +175,12 @@ documentsRouter.post("/", requireAuth, requireRoles("staff", "cdm_contact", "adm
     }
     if (scope.schoolId !== undefined && submission.school_id !== scope.schoolId) {
       res.status(404).json({ error: "Submission not found" });
+      return;
+    }
+
+    const inputError = await documentInputError(submission.form_id, parsed.data);
+    if (inputError) {
+      res.status(400).json({ error: inputError });
       return;
     }
 
@@ -171,6 +220,17 @@ documentsRouter.put("/:id", requireAuth, requireRoles("staff", "cdm_contact", "a
     if (!doc) {
       res.status(404).json({ error: "Document not found" });
       return;
+    }
+    const submission = await getSubmissionById(doc.submission_id);
+    if (submission) {
+      // Validated against the FORM's options, with the stored values passed as
+      // the "unchanged" escape hatch — an admin may have removed a value from
+      // the list after this row was created (§5.3).
+      const inputError = await documentInputError(submission.form_id, parsed.data, doc);
+      if (inputError) {
+        res.status(400).json({ error: inputError });
+        return;
+      }
     }
     const updated = await updateDocumentInputs(dbId, parsed.data.course_title, parsed.data.report_status);
     if (!updated) {
@@ -456,6 +516,18 @@ documentsRouter.get("/:id/pdf", requireAuthForPdf, requireRoles("staff", "cdm_co
     if (!pdf) return;
 
     const filename = `${(doc.student_name || `document-${dbId}`).replace(/[^\w\-. ]+/g, "_")}.pdf`;
+    // ★ A PDF is a DOCUMENT, not an app page — drop the page CSP from it.
+    //
+    // Helmet's `object-src 'none'` (kept globally because no page uses
+    // <object>) is exactly what Chrome's built-in PDF viewer needs inside an
+    // <iframe>: the viewer is injected as a plugin object, so it loads and then
+    // renders a blank grey panel. "Open in new window" worked because a
+    // top-level PDF is not subject to the embedding page's CSP, which is what
+    // made this look like an iframe bug rather than a header one.
+    //
+    // Only the CSP is removed. Every other helmet header (nosniff, CORP, HSTS)
+    // still applies, and the route still requires a valid token.
+    res.removeHeader("Content-Security-Policy");
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
     res.setHeader("Content-Length", pdf.length);

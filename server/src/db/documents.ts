@@ -33,7 +33,7 @@ const PHASE1_RESULT_LABEL = "did student meet criteria?";
  * (list and by-id) cannot drift apart now that the row carries its own inputs.
  */
 const DOCUMENT_COLUMNS = `id, submission_id, course_title, report_status, document_id,
-            folder_path, file_name, status, created_by, created_at, updated_at, error`;
+            folder_path, file_name, status, doc_template_id, created_by, created_at, updated_at, error`;
 
 /**
  * The newest documents row for a submission, if any. Legacy helper used by the
@@ -132,12 +132,13 @@ export async function updateDocumentInputs(
 export async function markDocumentCompleted(
   dbId: number,
   documentId: string,
-  placement?: { folderPath: string | null; fileName: string | null }
+  placement?: { folderPath: string | null; fileName: string | null; templateId?: string | null }
 ): Promise<void> {
   await execute(
     `UPDATE dbo.documents
      SET document_id = @documentId, status = 'Completed', error = NULL,
          folder_path = @folderPath, file_name = @fileName,
+         doc_template_id = @templateId,
          updated_at = SYSUTCDATETIME()
      WHERE id = @dbId`,
     {
@@ -145,6 +146,9 @@ export async function markDocumentCompleted(
       documentId,
       folderPath: placement?.folderPath ?? null,
       fileName: placement?.fileName ?? null,
+      // Which template produced this row (docs/plans/document-variants.md V4).
+      // NULL when the form/global fallback was used, so the UI can say "default".
+      templateId: placement?.templateId ?? null,
     }
   );
 }
@@ -247,14 +251,15 @@ function queryDocuments(
   return execute<ListDocumentRow>(
     `SELECT d.id, d.submission_id, d.course_title AS own_course_title, d.report_status AS own_report_status, d.document_id,
             d.folder_path, d.file_name,
-            d.status, d.created_by, d.created_at, d.updated_at, d.error,
-            s.public_id, s.school_id,
+            d.status, d.doc_template_id, d.created_by, d.created_at, d.updated_at, d.error,
+            s.public_id, s.school_id, s.form_id, f.title AS form_title,
             ${dialect().coalesceColumn(dialect().submissionSchoolNameSubquery(), "sc.name")} AS school_name,
             ${dialect().submissionValueSubquery(STUDENT_NAME_LABEL)} AS student_name,
             ${dialect().coalesceColumn("d.course_title", dialect().submissionValueSubquery(COURSE_TITLE_LABEL))} AS course_title,
             ${dialect().coalesceColumn("d.report_status", dialect().submissionValueSubquery(PHASE1_RESULT_LABEL))} AS phase1_result
      FROM dbo.documents d
      JOIN dbo.submissions s ON s.id = d.submission_id
+     LEFT JOIN dbo.forms f ON f.id = s.form_id
      LEFT JOIN dbo.schools sc ON sc.id = s.school_id
      WHERE ${clauses.join(" AND ")}
      ORDER BY d.created_at DESC`,
@@ -302,14 +307,15 @@ export async function getDocumentById(
   const rows = await execute<ListDocumentRow & { form_id: number }>(
     `SELECT d.id, d.submission_id, d.course_title AS own_course_title, d.report_status AS own_report_status, d.document_id,
             d.folder_path, d.file_name,
-            d.status, d.created_by, d.created_at, d.updated_at, d.error,
-            s.public_id, s.school_id, s.form_id,
+            d.status, d.doc_template_id, d.created_by, d.created_at, d.updated_at, d.error,
+            s.public_id, s.school_id, s.form_id, f.title AS form_title,
             ${dialect().coalesceColumn(dialect().submissionSchoolNameSubquery(), "sc.name")} AS school_name,
             ${dialect().submissionValueSubquery(STUDENT_NAME_LABEL)} AS student_name,
             ${dialect().coalesceColumn("d.course_title", dialect().submissionValueSubquery(COURSE_TITLE_LABEL))} AS course_title,
             ${dialect().coalesceColumn("d.report_status", dialect().submissionValueSubquery(PHASE1_RESULT_LABEL))} AS phase1_result
      FROM dbo.documents d
      JOIN dbo.submissions s ON s.id = d.submission_id
+     LEFT JOIN dbo.forms f ON f.id = s.form_id
      LEFT JOIN dbo.schools sc ON sc.id = s.school_id
      WHERE ${clauses.join(" AND ")}`,
     p

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { X, Trash2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useBodyScrollLock } from "../lib/useBodyScrollLock";
-import { REPORT_STATUSES, documentIsUsed, type DocumentRow, type ReportStatus } from "../types";
+import { documentIsUsed, type DocumentRow, type ReportStatus, type DocOption } from "../types";
 import type { DocumentCapability } from "../lib/settings";
 
 // -----------------------------------------------------------------------------
@@ -26,9 +26,11 @@ interface DocumentEditDrawerProps {
   onClose: () => void;
   /** Called after a successful Save or Delete so the page re-reads its rows. */
   onChanged: () => void;
+  /** The form's options, so the labels and Status list match the panel. */
+  options?: DocOption[];
 }
 
-export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged }: DocumentEditDrawerProps) {
+export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged, options }: DocumentEditDrawerProps) {
   useBodyScrollLock(true);
 
   // A row that has produced a document cannot be edited — its inputs are the
@@ -37,12 +39,18 @@ export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged }: Do
   const generated = documentIsUsed(doc);
   const canRemove = generated && capabilities.includes("overwrite");
 
+  // Same fallback as the panel: an unconfigured form keeps the CDM columns.
+  const titleOption =
+    options?.find((o) => o.key === "course_title") ?? { label: "Course Title", max_length: 200 };
+  const statusOption =
+    options?.find((o) => o.key === "report_status") ?? {
+      label: "Status",
+      options: ["Met", "Not Met"],
+    };
+  const statusValues = statusOption.options ?? [];
+
   const [courseTitle, setCourseTitle] = useState(doc.course_title ?? "");
-  const [reportStatus, setReportStatus] = useState<ReportStatus>(
-    (REPORT_STATUSES as readonly string[]).includes(doc.report_status ?? "")
-      ? (doc.report_status as ReportStatus)
-      : "Met"
-  );
+  const [reportStatus, setReportStatus] = useState<ReportStatus>(doc.report_status ?? "");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -62,7 +70,7 @@ export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged }: Do
   const save = async () => {
     const title = courseTitle.trim();
     if (!title) {
-      setError("Course Title is required.");
+      setError(`${titleOption.label} is required.`);
       return;
     }
     setSaving(true);
@@ -140,15 +148,16 @@ export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged }: Do
           )}
           <label style={{ display: "block", marginBottom: 14 }}>
             <span className="muted-note" style={{ display: "block", marginLeft: 0, marginBottom: 4 }}>
-              Course Title
+              {titleOption.label}
             </span>
             <input
               type="text"
               value={courseTitle}
-              maxLength={200}
+              maxLength={titleOption.max_length ?? 200}
               placeholder="e.g. Math I"
               disabled={busy || generated}
               autoFocus={!generated}
+              aria-label={titleOption.label}
               onChange={(e) => {
                 setCourseTitle(e.target.value);
                 if (error) setError("");
@@ -159,17 +168,25 @@ export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged }: Do
 
           <label style={{ display: "block", marginBottom: 14 }}>
             <span className="muted-note" style={{ display: "block", marginLeft: 0, marginBottom: 4 }}>
-              Status
+              {statusOption.label}
             </span>
             <select
               value={reportStatus}
               disabled={busy || generated}
-              onChange={(e) => setReportStatus(e.target.value as ReportStatus)}
+              onChange={(e) => setReportStatus(e.target.value)}
               style={{ width: "100%" }}
             >
-              {REPORT_STATUSES.map((s) => (
+              {/* A stored value that is no longer in the form's list is still
+                  shown, flagged — an admin can edit the options while a Pending
+                  row holds the old value, and hiding it would silently change
+                  what the row says (docs/plans/per-form-document-options.md §5.3). */}
+              {(statusValues.includes(reportStatus) || !reportStatus
+                ? statusValues
+                : [reportStatus, ...statusValues]
+              ).map((s) => (
                 <option key={s} value={s}>
                   {s}
+                  {!statusValues.includes(s) ? " (no longer an option)" : ""}
                 </option>
               ))}
             </select>

@@ -154,6 +154,11 @@ const TURSO_DDL: string[] = [
      -- JSON array of role keys, same contract as form_fields.roles:
      -- NULL = unrestricted, [] = nobody, [...] = exactly those.
      attachments_roles   TEXT,
+     -- docs/plans/per-form-document-options.md D7 / docs/plans/document-variants.md.
+     -- NULL doc_template_id -> the global GOOGLE_DOC_TEMPLATE_ID; NULL doc_options
+     -- -> DEFAULT_DOC_OPTIONS. Both keep an untouched form behaving as before.
+     doc_template_id TEXT,
+     doc_options     TEXT,
      created_at      TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
      updated_at      TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
    )`,
@@ -260,7 +265,8 @@ const TURSO_DDL: string[] = [
      course_title  TEXT,
      report_status TEXT,
      folder_path   TEXT,
-     file_name     TEXT
+     file_name     TEXT,
+     doc_template_id TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS IX_documents_submission ON documents(submission_id)`,
 
@@ -315,6 +321,24 @@ const TURSO_DDL: string[] = [
      updated_at    TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
    )`,
   `CREATE INDEX IF NOT EXISTS IX_test_assignments_submission ON test_assignments(submission_id)`,
+
+  // --- form_document_templates -----------------------------------------------
+  // docs/plans/document-variants.md §4.1. One row per document TEMPLATE VARIANT
+  // for a form (Gov School's Selected / Not Selected letters). A child table so
+  // a third variant is a row, not a migration. `statuses` is a JSON array; the
+  // ISJSON check on SQL Server has no SQLite equivalent that survives ALTER, so
+  // the value is validated on write in schemas.ts.
+  `CREATE TABLE IF NOT EXISTS form_document_templates (
+     id          INTEGER PRIMARY KEY AUTOINCREMENT,
+     form_id     INTEGER NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+     label       TEXT NOT NULL,
+     template_id TEXT NOT NULL,
+     statuses    TEXT NOT NULL,
+     sort_order  INTEGER NOT NULL DEFAULT 0,
+     created_at  TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+     updated_at  TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+   )`,
+  `CREATE INDEX IF NOT EXISTS IX_form_doc_templates_form ON form_document_templates(form_id, sort_order)`,
 
   // --- report_views ----------------------------------------------------------
   `CREATE TABLE IF NOT EXISTS report_views (
@@ -705,6 +729,26 @@ export const tursoDialect: Dialect = {
     {
       table: "documents",
       column: "file_name",
+      definition: "TEXT",
+    },
+    {
+      // docs/plans/per-form-document-options.md D7 / docs/plans/document-variants.md.
+      // Plain strings (a Google Doc id, and JSON for the option list) — not
+      // booleans or timestamps.
+      table: "forms",
+      column: "doc_template_id",
+      definition: "TEXT",
+    },
+    {
+      table: "forms",
+      column: "doc_options",
+      definition: "TEXT",
+    },
+    {
+      // Which template produced the row, so Regenerate can reproduce the letter
+      // after the variant mapping changes.
+      table: "documents",
+      column: "doc_template_id",
       definition: "TEXT",
     },
   ],

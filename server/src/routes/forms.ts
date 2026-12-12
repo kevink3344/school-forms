@@ -295,6 +295,19 @@ formsRouter.put("/:id", requireAuth, requireRoles("admin"), async (req, res, nex
       ...(Object.prototype.hasOwnProperty.call(parsed.data, "attachments_roles")
         ? { attachments_roles: parsed.data.attachments_roles ?? null }
         : {}),
+      // Per-form document setup (docs/plans/per-form-document-options.md D7,
+      // docs/plans/document-variants.md). Same null-vs-absent rule again: an
+      // explicit null clears back to the global template / default options,
+      // an omitted key leaves the admin's configuration alone.
+      ...(Object.prototype.hasOwnProperty.call(parsed.data, "doc_template_id")
+        ? { doc_template_id: parsed.data.doc_template_id?.trim() || null }
+        : {}),
+      ...(Object.prototype.hasOwnProperty.call(parsed.data, "doc_options")
+        ? { doc_options: parsed.data.doc_options ?? null }
+        : {}),
+      ...(Object.prototype.hasOwnProperty.call(parsed.data, "document_templates")
+        ? { document_templates: parsed.data.document_templates ?? null }
+        : {}),
     });
     if (!updated) {
       res.status(404).json({ error: "Form not found" });

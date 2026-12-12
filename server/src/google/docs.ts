@@ -6,11 +6,13 @@ import {
   markDocumentFailed,
   markDocumentPending,
 } from "../db/documents.js";
-import type { Document } from "../db/schema.js";
+import type { Document, DocOption } from "../db/schema.js";
+import { resolveDocOptions } from "../db/schema.js";
 import {
   getForm,
   getSchool,
   getSubmissionById,
+  listFormDocumentTemplates,
   listSubmissionValues,
 } from "../db/queries.js";
 import type { SubmissionValueRow } from "../db/queries.js";
@@ -243,11 +245,12 @@ export async function resolveDocumentFolderPath(
  */
 export async function copyTemplate(
   name: string,
-  parentId: string | null
+  parentId: string | null,
+  templateId: string = env.google.docTemplateId
 ): Promise<string> {
   const drive = google.drive({ version: "v3", auth: getAuth() });
   const res = await drive.files.copy({
-    fileId: env.google.docTemplateId,
+    fileId: templateId,
     requestBody: {
       name: sanitizeFileName(name),
       ...(parentId ? { parents: [parentId] } : {}),
@@ -340,7 +343,8 @@ export function buildLabelMappings(
     field_label: string;
     value: string | number | boolean | string[] | null;
   }[],
-  row?: { course_title: string | null; report_status: string | null }
+  row?: { course_title: string | null; report_status: string | null },
+  options: DocOption[] = resolveDocOptions(null)
 ): { label: string; value: string }[] {
   const byLabel = new Map(
     values.map((v) => [v.field_label.trim().toLowerCase(), v.value])
@@ -352,16 +356,47 @@ export function buildLabelMappings(
     mappings.push({ label, value: toText(value ?? null) });
   }
 
-  // The row's own inputs win; the answer is the legacy fallback.
-  const ownCourse = row?.course_title?.trim();
-  const ownResult = row?.report_status?.trim();
-  const legacyCourse = byLabel.get(LEGACY_LABEL_TO_FIELD["Course Title"].toLowerCase());
-  const legacyResult = byLabel.get(LEGACY_LABEL_TO_FIELD["Phase 1 Result"].toLowerCase());
-  mappings.push({ label: "Course Title", value: ownCourse || toText(legacyCourse ?? null) });
-  mappings.push({ label: "Phase 1 Result", value: ownResult || toText(legacyResult ?? null) });
+  // The salutation (docs/plans/document-variants.md V8). The Gov letters end
+  // their greeting with a bare `Dear ` and nothing after it, so without this the
+  // letter is addressed to nobody. Filled from the same answer `Student Name:`
+  // uses — a recipient's name is not a per-document input staff should retype.
+  //
+  // ★ Falls back to First Name + Last Name, because a form need not have a
+  // combined "Student Name" field: the Gov School form asks for the two halves
+  // separately, and reading only the combined label left its letters addressed
+  // to nobody.
+  const studentName = byLabel.get(LABEL_TO_FIELD["Student Name"].trim().toLowerCase());
+  const firstName = byLabel.get("first name");
+  const lastName = byLabel.get("last name");
+  const recipient =
+    toText(studentName ?? null).trim() ||
+    [toText(firstName ?? null), toText(lastName ?? null)].filter((s) => s.trim()).join(" ");
+  mappings.push({ label: "Dear", value: recipient });
+
+  // Each option fills ITS OWN template label, so a form can ask for "Discipline"
+  // instead of "Course Title" (docs/plans/per-form-document-options.md D8).
+  // The row's own inputs win; the submission answer is the legacy fallback for
+  // rows created before the Generate Document panel existed (§16.4).
+  for (const option of options) {
+    const own = option.key === "course_title" ? row?.course_title : row?.report_status;
+    const legacyLabel =
+      option.key === "course_title"
+        ? LEGACY_LABEL_TO_FIELD["Course Title"]
+        : LEGACY_LABEL_TO_FIELD["Phase 1 Result"];
+    const legacy = byLabel.get(legacyLabel.toLowerCase());
+    mappings.push({
+      label: option.doc_label,
+      value: own?.trim() || toText(legacy ?? null),
+    });
+  }
 
   mappings.push({ label: "Date", value: formatShortDate(new Date()) });
   return mappings;
+}
+
+/** Escape a literal string for use inside a RegExp. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -388,11 +423,26 @@ export async function replacePlaceholders(
       .join("");
 
     for (const m of mappings) {
-      const idx = text.toLowerCase().indexOf(`${m.label.toLowerCase()}:`);
+      // A placeholder is `Label:` (the CDM templates) OR a bare `Label `
+      // followed by nothing. The second form is what the Gov letters use for
+      // their salutation — they end with `Dear ` and no colon — and without it
+      // the letter is addressed to nobody (docs/plans/document-variants.md V8).
+      //
+      // The bare form requires the label to be followed by a SPACE or the end of
+      // the paragraph, so "Dear" inside ordinary prose cannot match.
+      const lower = text.toLowerCase();
+      const label = m.label.toLowerCase();
+      const colonIdx = lower.indexOf(`${label}:`);
+      const bareIdx = lower.search(new RegExp(`${escapeRegExp(label)}(?=\\s|$)`));
+      const isColon = colonIdx !== -1;
+      const idx = isColon ? colonIdx : bareIdx;
       if (idx === -1) continue;
+      // A bare match only counts when nothing else on the line follows it, so a
+      // sentence that happens to begin with the label is left alone.
+      if (!isColon && text.slice(idx + m.label.length).trim() !== "") continue;
 
-      // Value position is just after "Label:".
-      const start = el.startIndex! + idx + m.label.length + 1;
+      // Value position is just after "Label:" (or after the bare "Label ").
+      const start = el.startIndex! + idx + m.label.length + (isColon ? 1 : 0);
       // Keep the trailing paragraph newline; delete any existing content
       // between the colon and the newline (e.g. a leftover space or sample
       // value). Skip the delete when that range is empty — Google Docs
@@ -440,6 +490,35 @@ export async function replacePlaceholders(
 }
 
 /**
+ * Which template a document row should copy (docs/plans/document-variants.md §4.3).
+ *
+ *   1. A VARIANT whose `statuses` contains the row's status (first by sort order)
+ *      — Gov School's Selected / Not Selected letters.
+ *   2. The form's own single template (`forms.doc_template_id`).
+ *   3. The global `GOOGLE_DOC_TEMPLATE_ID`.
+ *
+ * Never throws and never returns "none": a misconfigured variant must not stop a
+ * document being generated, so a status that matches nothing falls through to
+ * the form template exactly as an unconfigured form does (V3).
+ */
+export async function resolveTemplateForRow(
+  formId: number,
+  status: string | null,
+  formTemplateId: string | null
+): Promise<{ templateId: string; source: "variant" | "form" | "global" }> {
+  const wanted = status?.trim().toLowerCase();
+  if (wanted) {
+    const variants = await listFormDocumentTemplates(formId).catch(() => []);
+    const match = variants.find((v) =>
+      v.statuses.some((s) => s.trim().toLowerCase() === wanted)
+    );
+    if (match) return { templateId: match.template_id, source: "variant" };
+  }
+  if (formTemplateId?.trim()) return { templateId: formTemplateId.trim(), source: "form" };
+  return { templateId: env.google.docTemplateId, source: "global" };
+}
+
+/**
  * Run the Google-side generation for a specific document row: read the
  * submission's CURRENT values, resolve the per-school folder (under the form's
  * Drive parent), copy the template, fill the placeholders, and mark the row
@@ -456,7 +535,11 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     if (!row) throw new Error("Document row not found");
 
     const values = await listSubmissionValues(submission.id);
-    const mappings = buildLabelMappings(submission, values, row);
+    const form = await getForm(submission.form_id);
+    // What this form's panel asks for — its own options, or the CDM defaults for
+    // a form that has never been configured (docs/plans/per-form-document-options.md).
+    const options = resolveDocOptions(form);
+    const mappings = buildLabelMappings(submission, values, row, options);
 
     // Resolve the folder chain — `<parent>/<school>/<school year>` — and build
     // the file name. The year folder is what keeps a school's folder from
@@ -468,7 +551,16 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     const formParentId = await resolveParentFolderId(submission.form_id);
     const schoolFolderId = await ensureSchoolFolder(drive, schoolName, formParentId);
     const parentId = await ensureSchoolYearFolder(drive, schoolYear, schoolFolderId);
-    const form = await getForm(submission.form_id);
+    // Which letter this row gets (docs/plans/document-variants.md §4.3): a
+    // variant matching the row's status, else the form's template, else global.
+    //
+    // ★ A row that has already produced a document keeps the template it used.
+    // Regenerate must reproduce the same letter, not silently switch variants
+    // because an admin re-pointed the mapping in the meantime (V5).
+    const template =
+      row.doc_template_id?.trim()
+        ? { templateId: row.doc_template_id.trim(), source: "stored" as const }
+        : await resolveTemplateForRow(submission.form_id, row.report_status, form?.doc_template_id ?? null);
     // The form's own naming template, or the built-in name when it has none
     // (docs/plans/document-naming.md §5.1, decision D2).
     const { name: baseName } = renderDocumentName(form?.doc_name_template ?? null, {
@@ -487,14 +579,22 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     // (docs/plans/document-naming.md §9.1).
     const docName = await uniqueDocumentName(drive, baseName, parentId);
 
-    const docId = await copyTemplate(docName, parentId);
+    const docId = await copyTemplate(docName, parentId, template.templateId);
     await replacePlaceholders(docId, mappings);
-    // Record WHERE it landed and WHAT it is called, as they are now
-    // (docs/plans/document-naming.md §4.1). Both are resolved from the same
-    // parent/school the copy just used, so the stored path cannot describe a
+    // Record WHERE it landed, WHAT it is called and WHICH template made it, as
+    // they are now (docs/plans/document-naming.md §4.1,
+    // docs/plans/document-variants.md V4). The folder path is resolved from the
+    // same parent/school the copy just used, so the stored path cannot describe a
     // folder this file is not in.
     const folderPath = await resolveFolderPath(drive, formParentId, schoolName, schoolYear);
-    await markDocumentCompleted(dbId, docId, { folderPath, fileName: docName });
+    await markDocumentCompleted(dbId, docId, {
+      folderPath,
+      fileName: docName,
+      // Only a variant is worth recording: it is the thing that can be re-pointed
+      // later. The form/global fallbacks are the form's own configuration, so a
+      // NULL here means "the default" and stays honest if that changes.
+      templateId: template.source === "variant" || template.source === "stored" ? template.templateId : null,
+    });
 
     // Admin Slack alert (not parents) — fire-and-forget. Best-effort; a Slack
     // failure never surfaces to the staff who triggered the generation.

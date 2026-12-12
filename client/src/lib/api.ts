@@ -6,6 +6,7 @@ import type {
   AccessGrantRow,
   AccessRequestRow,
   AvailableForm,
+  DocOption,
   DocumentRow,
   ExportPreview,
   FieldType,
@@ -797,6 +798,13 @@ export const api = {
       // keeps its three states: `null` = unrestricted, `[]` = nobody.
       attachments_enabled?: boolean;
       attachments_roles?: string[] | null;
+      // Per-form document setup (docs/plans/per-form-document-options.md).
+      // `null` clears back to the global template / default options.
+      doc_template_id?: string | null;
+      doc_options?: DocOption[] | null;
+      // Template variants (docs/plans/document-variants.md). Replaces the whole
+      // list; `null` clears every variant.
+      document_templates?: { label: string; template_id: string; statuses: string[] }[] | null;
       fields: {
         id?: number;
         label: string;

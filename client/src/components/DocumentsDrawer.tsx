@@ -163,6 +163,8 @@ export function DocumentsDrawer({ publicId, onClose }: DocumentsDrawerProps) {
                   documents={documents}
                   capabilities={capabilities}
                   folderPath={detail.document_folder_path ?? null}
+            options={detail.document_options}
+            templates={detail.document_templates}
                   onChanged={refresh}
                   onViewPdf={setPreviewDoc}
                 />

@@ -2,12 +2,25 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, Plus, X } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
-import type { FormField, FieldType, FormVisibility, FormWithFields, RoleRow } from "../../types";
+import type { FormField, FieldType, FormVisibility, FormWithFields, RoleRow, DocOption } from "../../types";
 import { PageHead, formStatusBadge } from "../../components/layout";
 import { useAuth } from "../../context/AuthContext";
 import { useRoleCatalog, roleLabelFor, BUILT_IN_ROLES } from "../../lib/roles";
 import { Toggle } from "../../components/Toggle";
 import { DocumentNamePanel } from "../../components/DocumentNamePanel";
+import {
+  DocumentTemplatesEditor,
+  toTemplateDrafts,
+  type TemplateDraft,
+} from "../../components/DocumentTemplatesEditor";
+
+// What an unconfigured form's Generate Document panel asks for. Mirrors the
+// server's DEFAULT_DOC_OPTIONS (docs/plans/per-form-document-options.md D9) so
+// the designer shows the CDM columns for a form that has never configured them.
+const DEFAULT_DOC_OPTIONS: DocOption[] = [
+  { key: "course_title", kind: "text", label: "Course Title", doc_label: "Course Title", required: true, max_length: 200 },
+  { key: "report_status", kind: "select", label: "Status", doc_label: "Phase 1 Result", options: ["Met", "Not Met"], default: "Met", required: true },
+];
 
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "text", label: "Text" },
@@ -115,6 +128,15 @@ export default function AdminFormDesigner() {
   const [savedDocNameTemplate, setSavedDocNameTemplate] = useState<string | null>(null);
   const [docFolderValid, setDocFolderValid] = useState<boolean | null>(null);
   const [docFolderName, setDocFolderName] = useState("");
+  // Per-form document setup (docs/plans/per-form-document-options.md,
+  // docs/plans/document-variants.md). The DEFAULT options are the starting point
+  // for a form that has never configured its own, so the editor always has two
+  // rows to show.
+  const [docOptions, setDocOptions] = useState<DocOption[]>(DEFAULT_DOC_OPTIONS);
+  const [docTemplates, setDocTemplates] = useState<TemplateDraft[]>([]);
+  // The form's single template, used when no variant claims the document's
+  // Status (docs/plans/document-variants.md V3). Blank → the global template.
+  const [docTemplateId, setDocTemplateId] = useState("");
 
   // Staff Attachments (docs/plans/staff-attachments.md). The per-form switch and
   // the roles it applies to. `attachmentsRoles === null` means UNRESTRICTED —
@@ -203,6 +225,11 @@ export default function AdminFormDesigner() {
         setLinkFieldIds(f.link_field_ids ?? []);
         setAttachmentsEnabled(f.attachments_enabled ?? false);
         setAttachmentsRoles(f.attachments_roles ?? null);
+        // An unconfigured form starts from the defaults so the editor shows the
+        // CDM columns rather than an empty panel.
+        setDocOptions(f.doc_options?.length ? f.doc_options : DEFAULT_DOC_OPTIONS);
+        setDocTemplates(toTemplateDrafts(f.document_templates ?? []));
+        setDocTemplateId(f.doc_template_id ?? "");
       })
       .catch(() => setError("Could not load form"))
       .finally(() => {
@@ -340,6 +367,19 @@ export default function AdminFormDesigner() {
         // being materialised into today's role list.
         attachments_enabled: attachmentsEnabled,
         attachments_roles: attachmentsRoles,
+        // Per-form document setup. Sent ALWAYS so clearing is a real clear:
+        // a blank template id falls back to the global template, and the options
+        // are written explicitly rather than left as "not configured".
+        doc_template_id: docTemplateId.trim() || null,
+        doc_options: docOptions,
+        // Whole-list replacement; an empty list clears every variant.
+        document_templates: docTemplates
+          .filter((t) => t.label.trim() && t.template_id.trim())
+          .map((t) => ({
+            label: t.label.trim(),
+            template_id: t.template_id.trim(),
+            statuses: t.statuses,
+          })),
         // Sent as an array (not omitted) so clearing every chip is a real
         // clear rather than "leave the stored selection alone".
         link_field_ids: linkFieldIds,
@@ -375,6 +415,9 @@ export default function AdminFormDesigner() {
       setLinkFieldIds(fresh.link_field_ids ?? []);
       setAttachmentsEnabled(fresh.attachments_enabled ?? false);
       setAttachmentsRoles(fresh.attachments_roles ?? null);
+      setDocOptions(fresh.doc_options?.length ? fresh.doc_options : DEFAULT_DOC_OPTIONS);
+      setDocTemplates(toTemplateDrafts(fresh.document_templates ?? []));
+      setDocTemplateId(fresh.doc_template_id ?? "");
       setDirty(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save form");
@@ -647,6 +690,42 @@ export default function AdminFormDesigner() {
               <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: 4 }}>
                 Generated documents for this form are saved to this folder. Leave blank to use the default.
               </div>
+            </div>
+
+            {/* Per-form document setup (docs/plans/per-form-document-options.md,
+                docs/plans/document-variants.md): what the panel asks for, and
+                which template each Status selects. Sits with the folder and name
+                controls because all three answer "how does this form make
+                documents?". */}
+            <div className="filter-group" style={{ minWidth: 0, flexBasis: "100%" }}>
+              <label>Document template (default)</label>
+              <input
+                type="text"
+                value={docTemplateId}
+                placeholder="Google Doc ID (optional — blank uses the global template)"
+                onChange={(e) => {
+                  setDocTemplateId(e.target.value);
+                  setDirty(true);
+                }}
+              />
+              <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: 4 }}>
+                Used when no template below claims the document&rsquo;s Status.
+              </div>
+            </div>
+
+            <div className="filter-group" style={{ minWidth: 0, flexBasis: "100%" }}>
+              <DocumentTemplatesEditor
+                options={docOptions}
+                templates={docTemplates}
+                onOptionsChange={(next) => {
+                  setDocOptions(next);
+                  setDirty(true);
+                }}
+                onTemplatesChange={(next) => {
+                  setDocTemplates(next);
+                  setDirty(true);
+                }}
+              />
             </div>
 
             {/* Document name (docs/plans/document-naming.md §5.3) — sits beside

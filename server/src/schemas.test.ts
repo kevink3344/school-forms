@@ -5,6 +5,7 @@ import {
   createSubmissionSchema,
   createWebhookSubmissionSchema,
   decideAccessSchema,
+  docOptionsSchema,
   grantAccessSchema,
   promoteAdhocFieldSchema,
   removeAccessSchema,
@@ -494,8 +495,21 @@ describe("createDocumentSchema", () => {
     );
   });
 
-  it("refuses a Status outside Met / Not Met", () => {
-    expect(createDocumentSchema.safeParse({ ...valid, report_status: "Maybe" }).success).toBe(false);
+  it("accepts any status word, because the list is per form", () => {
+    // docs/plans/per-form-document-options.md D10: the Status list belongs to the
+    // form, so the schema cannot enumerate it. A Gov form's "Selected" is as
+    // valid as the CDM form's "Met" — the ROUTE checks the value against that
+    // form's own options (documentInputError).
+    expect(createDocumentSchema.safeParse({ ...valid, report_status: "Selected" }).success).toBe(
+      true
+    );
+  });
+
+  it("still refuses an empty or over-long status", () => {
+    for (const report_status of ["", "   ", "x".repeat(41)]) {
+      const parsed = createDocumentSchema.safeParse({ ...valid, report_status });
+      expect(parsed.success, `"${report_status}" should be refused`).toBe(false);
+    }
   });
 });
 
@@ -509,5 +523,59 @@ describe("updateDocumentSchema", () => {
       submission_id: 99,
     });
     expect(parsed).toEqual({ course_title: "Biology I", report_status: "Not Met" });
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Per-form document options (docs/plans/per-form-document-options.md §3.2)
+// -----------------------------------------------------------------------------
+describe("docOptionsSchema", () => {
+  const text = {
+    key: "course_title",
+    kind: "text",
+    label: "Course Title",
+    doc_label: "Course Title",
+    required: true,
+    max_length: 200,
+  };
+  const select = {
+    key: "report_status",
+    kind: "select",
+    label: "Status",
+    doc_label: "Phase 1 Result",
+    required: true,
+    options: ["Met", "Not Met"],
+    default: "Met",
+  };
+
+  it("accepts the CDM default pair", () => {
+    expect(docOptionsSchema.safeParse([text, select]).success).toBe(true);
+  });
+
+  it("accepts a Gov form's Discipline + Yes/No pair", () => {
+    const gov = [
+      { ...text, label: "Discipline", doc_label: "Discipline" },
+      { ...select, doc_label: "Status", options: ["Yes", "No"], default: "Yes" },
+    ];
+    expect(docOptionsSchema.safeParse(gov).success).toBe(true);
+  });
+
+  it("refuses a select without its values", () => {
+    expect(docOptionsSchema.safeParse([text, { ...select, options: undefined }]).success).toBe(false);
+  });
+
+  it("refuses a default that is not one of the values", () => {
+    expect(docOptionsSchema.safeParse([text, { ...select, default: "Maybe" }]).success).toBe(false);
+  });
+
+  it("refuses a text option carrying a value list", () => {
+    expect(docOptionsSchema.safeParse([{ ...text, options: ["A", "B"] }, select]).success).toBe(
+      false
+    );
+  });
+
+  it("refuses the wrong key order or a missing option", () => {
+    expect(docOptionsSchema.safeParse([select, text]).success).toBe(false);
+    expect(docOptionsSchema.safeParse([text]).success).toBe(false);
   });
 });

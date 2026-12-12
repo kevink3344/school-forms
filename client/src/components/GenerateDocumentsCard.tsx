@@ -4,10 +4,10 @@ import { api, ApiError } from "../lib/api";
 import { DocumentEditDrawer } from "./DocumentEditDrawer";
 import { CopyPathButton } from "./CopyPathButton";
 import {
-  REPORT_STATUSES,
   documentIsUsed,
   type DocumentRow,
-  type ReportStatus,
+  type DocOption,
+  type FormDocumentTemplate,
 } from "../types";
 import type { DocumentCapability } from "../lib/settings";
 
@@ -41,6 +41,14 @@ interface GenerateDocumentsCardProps {
    * the files then go to the Drive root, which the card says plainly.
    */
   folderPath: string | null;
+  /**
+   * What this form's panel asks for (docs/plans/per-form-document-options.md).
+   * Omitted means the CDM defaults — Course Title + Status (Met / Not Met) — so
+   * a caller that has not been updated keeps working exactly as before.
+   */
+  options?: DocOption[];
+  /** The form's template variants, for labelling a generated row. */
+  templates?: FormDocumentTemplate[];
   /** Reload the submission so a new/updated row is reflected everywhere. */
   onChanged: () => void;
   /** Open the slide-out PDF preview for a completed row. */
@@ -49,19 +57,37 @@ interface GenerateDocumentsCardProps {
 
 interface Draft {
   course_title: string;
-  report_status: ReportStatus;
+  report_status: string;
 }
 
-const EMPTY_DRAFT: Draft = { course_title: "", report_status: "Met" };
+/**
+ * The panel's two columns for a form that has not configured its own. Kept here
+ * rather than imported from the server so the client never depends on server
+ * module internals; the values match `DEFAULT_DOC_OPTIONS` exactly.
+ */
+const DEFAULT_OPTIONS: DocOption[] = [
+  { key: "course_title", kind: "text", label: "Course Title", doc_label: "Course Title", required: true, max_length: 200 },
+  { key: "report_status", kind: "select", label: "Status", doc_label: "Phase 1 Result", options: ["Met", "Not Met"], default: "Met", required: true },
+];
 
 export function GenerateDocumentsCard({
   submissionId,
   documents,
   capabilities,
   folderPath,
+  options: optionsProp,
+  templates = [],
   onChanged,
   onViewPdf,
 }: GenerateDocumentsCardProps) {
+  const options = optionsProp?.length ? optionsProp : DEFAULT_OPTIONS;
+  const titleOption = options.find((o) => o.key === "course_title") ?? DEFAULT_OPTIONS[0];
+  const statusOption = options.find((o) => o.key === "report_status") ?? DEFAULT_OPTIONS[1];
+  const statusValues = statusOption.options ?? [];
+  const emptyDraft: Draft = {
+    course_title: "",
+    report_status: statusOption.default ?? statusValues[0] ?? "",
+  };
   // At most one draft at a time: two half-filled rows on a page that also has a
   // Save button is a way to lose work.
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -101,14 +127,17 @@ export function GenerateDocumentsCard({
 
   const openDraft = () => {
     setDraftError("");
-    setDraft(EMPTY_DRAFT);
+    setDraft(emptyDraft);
   };
 
   const saveDraft = async () => {
     if (!draft) return;
     const title = draft.course_title.trim();
-    if (!title) {
-      setDraftError("Course Title is required.");
+    // The label is the form's, not the app's: a Gov form calls this column
+    // "Discipline", so "Course Title is required" would name a field the user
+    // cannot see.
+    if (titleOption.required && !title) {
+      setDraftError(`${titleOption.label} is required.`);
       return;
     }
     setSaving(true);
@@ -257,8 +286,8 @@ export function GenerateDocumentsCard({
         <table className="doc-generate-table">
           <thead>
             <tr>
-              <th scope="col">Course Title</th>
-              <th scope="col">Status</th>
+              <th scope="col">{titleOption.label}</th>
+              <th scope="col">{statusOption.label}</th>
               <th scope="col">Generate</th>
             </tr>
           </thead>
@@ -282,8 +311,8 @@ export function GenerateDocumentsCard({
               const awaitingGeneration = doc.status === "Pending" && !doc.document_id;
               return (
                 <tr key={doc.id}>
-                  <td data-label="Course Title">{doc.course_title || "—"}</td>
-                  <td data-label="Status">{doc.report_status || doc.phase1_result || "—"}</td>
+                  <td data-label={titleOption.label}>{doc.course_title || "—"}</td>
+                  <td data-label={statusOption.label}>{doc.report_status || doc.phase1_result || "—"}</td>
                   <td data-label="Generate">
                     <div className="doc-generate-actions">
                       {/* Busy FIRST, whatever the row's state. The spinner used
@@ -398,6 +427,22 @@ export function GenerateDocumentsCard({
                       </div>
                     ) : null}
 
+                    {/* WHICH letter this row produced (docs/plans/document-variants.md
+                        V9). Staff need to answer "which version did we send this
+                        family?" when a parent calls, and the variant is the only
+                        thing that distinguishes two otherwise identical rows.
+                        Only shown when the form actually has variants. */}
+                    {doc.doc_template_id &&
+                      (() => {
+                        const variant = templates.find((t) => t.template_id === doc.doc_template_id);
+                        if (!variant) return null;
+                        return (
+                          <div className="doc-file-name" title={`Generated from the ${variant.label} template`}>
+                            {variant.label} letter
+                          </div>
+                        );
+                      })()}
+
                     {doc.status === "Failed" && (
                       <div className="muted-note" style={{ marginLeft: 0, marginTop: 4 }}>
                         {doc.error || "Generation failed."}
@@ -416,14 +461,14 @@ export function GenerateDocumentsCard({
 
             {draft && (
               <tr>
-                <td data-label="Course Title">
+                <td data-label={titleOption.label}>
                   <input
                     type="text"
                     value={draft.course_title}
-                    maxLength={200}
+                    maxLength={titleOption.max_length ?? 200}
                     placeholder="e.g. Math I"
                     disabled={saving}
-                    aria-label="Course Title"
+                    aria-label={titleOption.label}
                     onChange={(e) => {
                       const value = e.target.value;
                       setDraft((d) => (d ? { ...d, course_title: value } : d));
@@ -432,17 +477,17 @@ export function GenerateDocumentsCard({
                     style={{ width: "100%" }}
                   />
                 </td>
-                <td data-label="Status">
+                <td data-label={statusOption.label}>
                   <select
                     value={draft.report_status}
                     disabled={saving}
-                    aria-label="Status"
+                    aria-label={statusOption.label}
                     onChange={(e) => {
-                      const value = e.target.value as ReportStatus;
+                      const value = e.target.value;
                       setDraft((d) => (d ? { ...d, report_status: value } : d));
                     }}
                   >
-                    {REPORT_STATUSES.map((s) => (
+                    {statusValues.map((s) => (
                       <option key={s} value={s}>
                         {s}
                       </option>
@@ -488,6 +533,7 @@ export function GenerateDocumentsCard({
         <DocumentEditDrawer
           doc={editing}
           capabilities={capabilities}
+          options={options}
           onClose={() => setEditing(null)}
           onChanged={onChanged}
         />

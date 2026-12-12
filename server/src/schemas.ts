@@ -1,5 +1,50 @@
 import { z } from "zod";
-import { FORM_STATUS, SUBMISSION_STATUS, FIELD_TYPES, REPORT_FORMATS, FORM_VISIBILITY, REPORT_STATUSES, TEST_ASSIGNED_VALUES } from "./db/schema.js";
+import { FORM_STATUS, SUBMISSION_STATUS, FIELD_TYPES, REPORT_FORMATS, FORM_VISIBILITY, TEST_ASSIGNED_VALUES } from "./db/schema.js";
+
+// -----------------------------------------------------------------------------
+// Per-form document options (docs/plans/per-form-document-options.md §3.2)
+// -----------------------------------------------------------------------------
+// One option = one column of the Generate Document panel. Exactly the two known
+// keys, in order: `key` maps to a physical column on dbo.documents, so a third
+// key would need a migration and must not slip through validation.
+export const docOptionSchema = z
+  .object({
+    key: z.enum(["course_title", "report_status"]),
+    kind: z.enum(["text", "select"]),
+    label: z.string().trim().min(1, "An option needs a label").max(40),
+    doc_label: z.string().trim().min(1, "An option needs a template label").max(60),
+    required: z.boolean(),
+    max_length: z.number().int().min(1).max(500).optional(),
+    options: z.array(z.string().trim().min(1).max(40)).min(2).max(20).optional(),
+    default: z.string().trim().optional(),
+  })
+  .superRefine((o, ctx) => {
+    if (o.kind === "select") {
+      if (!o.options) {
+        ctx.addIssue({ code: "custom", path: ["options"], message: "A select option needs its values" });
+      } else if (o.default !== undefined && !o.options.includes(o.default)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["default"],
+          message: "The default must be one of the option's values",
+        });
+      }
+    } else if (o.options) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["options"],
+        message: "A text option cannot carry a fixed value list",
+      });
+    }
+  });
+
+export const docOptionsSchema = z
+  .array(docOptionSchema)
+  .length(2, "A form has exactly two document options")
+  .refine(
+    (o) => o[0]?.key === "course_title" && o[1]?.key === "report_status",
+    "Options must be [course_title, report_status]"
+  );
 
 // -----------------------------------------------------------------------------
 // Role keys
@@ -337,6 +382,28 @@ export const updateFormSchema = z.object({
   // written literally and reported by the preview, so the admin can see the
   // mistake rather than being blocked from saving an in-progress edit.
   doc_name_template: z.string().max(300).optional().nullable(),
+  // Which Google Doc this form copies. `null` clears it back to the global
+  // GOOGLE_DOC_TEMPLATE_ID (docs/plans/per-form-document-options.md D7).
+  doc_template_id: z.string().trim().max(255).optional().nullable(),
+  // What the Generate Document panel asks for (D3/D5). `null` clears it back to
+  // DEFAULT_DOC_OPTIONS. Validated by docOptionsSchema below.
+  doc_options: docOptionsSchema.optional().nullable(),
+  // Document template VARIANTS (docs/plans/document-variants.md §4.1). `null`
+  // clears them; absent leaves them alone. The route replaces the whole list.
+  document_templates: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1, "A template needs a label").max(60),
+        template_id: z.string().trim().min(1, "A template needs a Google Doc id").max(255),
+        statuses: z
+          .array(z.string().trim().min(1).max(40))
+          .min(1, "A template must claim at least one status")
+          .max(10),
+      })
+    )
+    .max(10)
+    .optional()
+    .nullable(),
   google_form_url: z.string().max(1000).optional().nullable(),
   // Staff Attachments (docs/plans/staff-attachments.md). `attachments_roles`
   // keeps the three states distinct: `null` = unrestricted, `[]` = nobody,
@@ -518,8 +585,12 @@ export const updateSubmissionValuesSchema = z.object({
 // -----------------------------------------------------------------------------
 // One row = one pending document. `course_title` is free text staff type (e.g.
 // "Math I", "Spanish I") — it is NOT read from a form field, so it is required
-// here; `report_status` is the Met / Not Met choice written into the template's
-// `Phase 1 Result:` label.
+// here; `report_status` is the value written into the template's status label.
+//
+// ★ Neither is a fixed enum any more (docs/plans/per-form-document-options.md
+// D10): the Status list is per form, so `report_status` accepts any short word
+// and the ROUTE validates it against that form's own options. The shape stays
+// here so a body of the wrong type is still a 400.
 export const createDocumentSchema = z.object({
   submission_id: z.coerce.number().int().positive(),
   course_title: z
@@ -527,7 +598,7 @@ export const createDocumentSchema = z.object({
     .trim()
     .min(1, "Course Title is required")
     .max(200, "Course Title must be 200 characters or fewer"),
-  report_status: z.enum(REPORT_STATUSES),
+  report_status: z.string().trim().min(1, "Status is required").max(40),
 });
 
 // Editing a row that has not been generated yet. Same fields, no submission id —

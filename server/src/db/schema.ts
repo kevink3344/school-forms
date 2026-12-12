@@ -333,6 +333,108 @@ export interface Form {
   // cleared when the switch is turned off, so switching it back on restores the
   // previous grant instead of silently granting everyone.
   attachments_roles: string[] | null;
+  // The Google Doc this form copies. NULL → the global GOOGLE_DOC_TEMPLATE_ID,
+  // so every form that predates this column behaves exactly as before
+  // (docs/plans/per-form-document-options.md D7).
+  //
+  // This is the FALLBACK template: when the form has template variants
+  // (dbo.form_document_templates) and one matches the row's status, that one
+  // wins — see resolveTemplateForRow in google/docs.ts.
+  doc_template_id: string | null;
+  // What the Generate Document panel asks for, as an ordered list of options
+  // (docs/plans/per-form-document-options.md D3/D5). JSON in the DB, parsed here
+  // — the same contract as `link_field_ids` above.
+  //
+  // NULL means "not configured", which resolves to DEFAULT_DOC_OPTIONS: Course
+  // Title (text) + Status (Met / Not Met). A form with no configuration must
+  // produce byte-identical documents to before this column existed (D9).
+  doc_options: DocOption[] | null;
+}
+
+// -----------------------------------------------------------------------------
+// Per-form document options (docs/plans/per-form-document-options.md)
+//
+// The Generate Document panel used to be two hard-coded columns. Each option
+// here is one column of that panel, and each carries the template `Label:` it
+// fills. `key` is stable and maps to a physical column on dbo.documents, so the
+// row storage, the one-shot rule, the bulk run and the file-name tokens all keep
+// working unchanged (D6).
+// -----------------------------------------------------------------------------
+export type DocOptionKey = "course_title" | "report_status";
+export type DocOptionKind = "text" | "select";
+
+export interface DocOption {
+  /** Maps to the physical column: `documents.course_title` / `.report_status`. */
+  key: DocOptionKey;
+  kind: DocOptionKind;
+  /** Shown in the panel's column header and the edit drawer. */
+  label: string;
+  /** The template's `Label:` this option fills, e.g. `Discipline`. */
+  doc_label: string;
+  required: boolean;
+  /** `text` only. */
+  max_length?: number;
+  /** `select` only, 2..20 values. */
+  options?: string[];
+  /** `select` only; must be one of `options`. */
+  default?: string;
+}
+
+/**
+ * What an unconfigured form gets. Deliberately identical to the panel's
+ * pre-existing behaviour — the CDM family's two columns and their template
+ * labels — so shipping this feature changes nothing until a form opts in.
+ */
+export const DEFAULT_DOC_OPTIONS: DocOption[] = [
+  {
+    key: "course_title",
+    kind: "text",
+    label: "Course Title",
+    doc_label: "Course Title",
+    required: true,
+    max_length: 200,
+  },
+  {
+    key: "report_status",
+    kind: "select",
+    label: "Status",
+    doc_label: "Phase 1 Result",
+    options: ["Met", "Not Met"],
+    default: "Met",
+    required: true,
+  },
+];
+
+/**
+ * A form's option list, or the default when it has none.
+ *
+ * Malformed JSON falls back to the default rather than throwing: a bad row must
+ * not stop a document being generated. The write path validates with Zod, so a
+ * malformed value can only arrive from a hand-edited database.
+ */
+export function resolveDocOptions(form: { doc_options?: DocOption[] | null } | null): DocOption[] {
+  const options = form?.doc_options;
+  if (!Array.isArray(options) || options.length === 0) return DEFAULT_DOC_OPTIONS;
+  return options;
+}
+
+/** The `select` values a form's Status column offers (default: Met / Not Met). */
+export function docOptionValues(options: DocOption[], key: DocOptionKey): string[] {
+  return options.find((o) => o.key === key)?.options ?? [];
+}
+
+export interface FormDocumentTemplate {
+  id: number;
+  form_id: number;
+  /** Shown to admins in the designer and to staff on a generated row. */
+  label: string;
+  /** The Google Doc this variant copies. */
+  template_id: string;
+  /** Statuses that select this variant, e.g. ["Selected"]. */
+  statuses: string[];
+  sort_order: number;
+  created_at: Date;
+  updated_at: Date;
 }
 
 export interface FormField {
@@ -521,6 +623,11 @@ export interface Document {
   // the UI shows is what exists (including any -2 duplicate suffix).
   file_name: string | null;
   status: DocumentStatus;
+  // WHICH template produced this row (docs/plans/document-variants.md V4).
+  // NULL on rows generated from the form's fallback template or before variants
+  // existed. Recorded at generation and REUSED by Regenerate, so the letter can
+  // always be reproduced even after the admin re-points a variant.
+  doc_template_id: string | null;
   created_by: number | null;
   created_at: Date;
   updated_at: Date;
@@ -577,6 +684,11 @@ export function canGenerateDocument(
 // The non-column fields are derived from the submission's answers (or school).
 export interface ListDocumentRow extends Document {
   public_id: string; // submission public id (link through)
+  // Which FORM this document belongs to, so the Documents page can offer a
+  // per-form filter (docs/plans/document-variants.md). Joined from the
+  // submission, which is the only place the form is recorded.
+  form_id: number;
+  form_title: string | null;
   school_id: number | null;
   school_name: string | null;
   student_name: string | null;
@@ -2330,6 +2442,53 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
   // stays honest.
   `${indexGuard("IX_test_assignments_submission", "test_assignments", ["submission_id"])}
      CREATE INDEX IX_test_assignments_submission ON dbo.test_assignments(submission_id);`,
+
+  // ---------------------------------------------------------------------
+  // Per-form document templates & options
+  // (docs/plans/per-form-document-options.md, docs/plans/document-variants.md)
+  //
+  // Both columns are nullable with a code-side fallback, so every existing form
+  // keeps generating exactly the documents it generates today until an admin
+  // configures it (D9).
+  // ---------------------------------------------------------------------
+  `IF COL_LENGTH('dbo.forms', 'doc_template_id') IS NULL
+     ALTER TABLE dbo.forms ADD doc_template_id NVARCHAR(255) NULL;`,
+  `IF COL_LENGTH('dbo.forms', 'doc_options') IS NULL
+     ALTER TABLE dbo.forms ADD doc_options NVARCHAR(MAX) NULL;`,
+
+  // Which template produced a document row. Recorded at generation and reused by
+  // Regenerate, so a letter can be reproduced after the mapping changes.
+  `IF COL_LENGTH('dbo.documents', 'doc_template_id') IS NULL
+     ALTER TABLE dbo.documents ADD doc_template_id NVARCHAR(255) NULL;`,
+
+  // One row per document TEMPLATE VARIANT for a form — Gov School's Selected /
+  // Not Selected letters (docs/plans/document-variants.md §4.1).
+  //
+  // A child table rather than columns on dbo.forms because the count is open
+  // ended (2 today, a 3rd possible); adding a variant is then a row, not a
+  // migration.
+  //
+  // `statuses` is a JSON array so one template can serve several statuses
+  // without a duplicate row pointing at the same file. ISJSON guards it the same
+  // way the other JSON columns in this schema are guarded.
+  //
+  // ON DELETE CASCADE from forms: a deleted form takes its variants with it.
+  // ---------------------------------------------------------------------
+  `IF OBJECT_ID('dbo.form_document_templates', 'U') IS NULL
+   CREATE TABLE dbo.form_document_templates (
+     id          INT IDENTITY(1,1) PRIMARY KEY,
+     form_id     INT NOT NULL,
+     label       NVARCHAR(60) NOT NULL,
+     template_id NVARCHAR(255) NOT NULL,
+     statuses    NVARCHAR(MAX) NOT NULL,
+     sort_order  INT NOT NULL CONSTRAINT DF_form_doc_templates_sort DEFAULT 0,
+     created_at  DATETIME2 NOT NULL CONSTRAINT DF_form_doc_templates_created DEFAULT SYSUTCDATETIME(),
+     updated_at  DATETIME2 NOT NULL CONSTRAINT DF_form_doc_templates_updated DEFAULT SYSUTCDATETIME(),
+     CONSTRAINT FK_form_doc_templates_form FOREIGN KEY (form_id) REFERENCES dbo.forms(id) ON DELETE CASCADE,
+     CONSTRAINT CK_form_doc_templates_statuses CHECK (ISJSON(statuses) = 1)
+   );`,
+  `${indexGuard("IX_form_doc_templates_form", "form_document_templates", ["form_id", "sort_order"])}
+     CREATE INDEX IX_form_doc_templates_form ON dbo.form_document_templates(form_id, sort_order);`,
 ];
 
 // A saved report configuration. `filters`/`columns` are JSON strings in the DB

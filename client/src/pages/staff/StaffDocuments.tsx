@@ -46,6 +46,13 @@ export default function StaffDocuments() {
   // outstanding, and a staff member opening this page is usually here to clear
   // it. Completed is one click away and carries its own count.
   const [tab, setTab] = useState<"pending" | "completed">("pending");
+  // Which form's documents to show. "" = all forms, the default: the page is
+  // "every document in the organization" until the reader narrows it.
+  //
+  // ★ Applied BEFORE the tab split, so the tab counts describe the filtered
+  // list. Filtering after would leave "Completed (39)" claiming rows the reader
+  // can no longer see, and Print All would print a set the tabs disagree with.
+  const [formFilter, setFormFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<DocumentRow | null>(null);
   const [regenerating, setRegenerating] = useState(false);
@@ -95,8 +102,21 @@ export default function StaffDocuments() {
   // total and neither tab can hide a row the other also hides. `Failed` is NOT a
   // third tab: a failed row has not produced a document, so it belongs with the
   // work still outstanding — under Pending, wearing its Failed badge.
-  const pendingRows = rows.filter((d) => d.status !== "Completed");
-  const completedRows = rows.filter((d) => d.status === "Completed");
+  //
+  // The form filter narrows the list FIRST, so everything below (tab counts,
+  // Generate All, Print All) describes exactly what is on screen.
+  const formFilteredRows = formFilter
+    ? rows.filter((d) => String(d.form_id) === formFilter)
+    : rows;
+  // Every form that has at least one document, for the dropdown. Derived from
+  // the rows rather than from the form list: a form with no documents would be
+  // an option that always selects nothing.
+  const formOptions = [...new Map(
+    rows.map((d) => [d.form_id, d.form_title ?? `Form #${d.form_id}`])
+  )].sort((a, b) => a[1].localeCompare(b[1]));
+
+  const pendingRows = formFilteredRows.filter((d) => d.status !== "Completed");
+  const completedRows = formFilteredRows.filter((d) => d.status === "Completed");
   const visibleRows = tab === "pending" ? pendingRows : completedRows;
 
   // Only rows that have NOT been attempted yet can be generated: a `Failed` row
@@ -346,7 +366,35 @@ export default function StaffDocuments() {
         <div className="card-head" style={{ flexDirection: "column", alignItems: "flex-start", gap: 12 }}>
           <div style={{ display: "flex", alignItems: "center", width: "100%", gap: 12 }}>
             <h3>Documents</h3>
-            <span className="sub" style={{ marginLeft: "auto" }}>
+            {/* Form filter. Sits beside the result count so "39 results" always
+                describes the list under the chosen form. Hidden when only one
+                form has documents — a one-item dropdown is not a choice. */}
+            {formOptions.length > 1 && (
+              <label
+                className="doc-form-filter"
+                style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}
+              >
+                <span className="muted-note" style={{ marginLeft: 0 }}>
+                  Form
+                </span>
+                <select
+                  value={formFilter}
+                  onChange={(e) => setFormFilter(e.target.value)}
+                  aria-label="Filter documents by form"
+                >
+                  <option value="">All forms</option>
+                  {formOptions.map(([id, title]) => (
+                    <option key={id} value={String(id)}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <span
+              className="sub"
+              style={{ marginLeft: formOptions.length > 1 ? undefined : "auto" }}
+            >
               {visibleRows.length} result{visibleRows.length !== 1 ? "s" : ""}
             </span>
           </div>

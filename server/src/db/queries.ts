@@ -2,7 +2,7 @@ import { getClient, getDbKind } from "./pool.js";
 import { getDialect } from "./dialect/index.js";
 import { SCHOOL_FIELD_LABELS, notArchived, archivedOnly } from "./dialect/shared.js";
 import { planSubmissionFields, normalizeItemId, adhocRowsMatchingLabel, type IncomingAnswer } from "../webhook/field-mapping.js";
-import { formatSubmissionPublicId, fieldAccessRoles, canSeeField, canUseAttachments, schoolYearForDate, messageAudienceRoles, COLLECTION_FIELD_TYPES, normalizeSchoolKey } from "./schema.js";
+import { formatSubmissionPublicId, fieldAccessRoles, canSeeField, canUseAttachments, schoolYearForDate, messageAudienceRoles, COLLECTION_FIELD_TYPES, normalizeSchoolKey, resolveDocOptions } from "./schema.js";
 import type { FormVisibility, SchoolAlias } from "./schema.js";
 import { findAliasedSchoolId, invalidateSchoolAliasCache } from "./school-alias-cache.js";
 import { formVisibilityClause, type FormViewer } from "../access/formAccess.js";
@@ -32,6 +32,8 @@ import type {
   SubmissionLink,
   TestAssignment,
   SystemMessage,
+  DocOption,
+  FormDocumentTemplate,
 } from "./schema.js";
 
 // -----------------------------------------------------------------------------
@@ -1185,6 +1187,8 @@ function countJsonReferences(
 // -----------------------------------------------------------------------------
 export interface FormWithFields extends Form {
   fields: FormField[];
+  /** Template variants (docs/plans/document-variants.md §4.1), in designer order. */
+  document_templates: FormDocumentTemplate[];
 }
 
 // Optional school + org filters. When provided, forms are narrowed to that org
@@ -1230,6 +1234,7 @@ export async function listForms(
             f.status, f.pre_archive_status, f.view_columns, f.code, f.submission_seq,
             f.doc_folder_id, f.doc_name_template, f.google_form_url, f.visibility, f.link_field_ids,
             f.attachments_enabled, f.attachments_roles,
+            f.doc_template_id, f.doc_options,
             f.created_at, f.updated_at,
             (SELECT COUNT(*) FROM dbo.submissions s WHERE s.form_id = f.id) AS submission_count
      FROM dbo.forms f ${where} ORDER BY f.updated_at DESC`,
@@ -1317,6 +1322,7 @@ export async function getForm(id: number, organizationId?: number | null): Promi
             doc_name_template,
             google_form_url, visibility, link_field_ids,
             attachments_enabled, attachments_roles,
+            doc_template_id, doc_options,
             created_at, updated_at
      FROM dbo.forms WHERE ${clauses.join(" AND ")}`,
     params
@@ -1465,18 +1471,52 @@ export function parseLinkFieldIds(raw: number[] | string | null | undefined): nu
 }
 
 /** Apply the `link_field_ids` parse to one form row. */
-function parseFormRow<T extends { link_field_ids?: number[] | string | null; attachments_roles?: string[] | string | null }>(row: T): T {
+function parseFormRow<
+  T extends {
+    link_field_ids?: number[] | string | null;
+    attachments_roles?: string[] | string | null;
+    doc_options?: DocOption[] | string | null;
+  }
+>(row: T): T {
   return {
     ...row,
     link_field_ids: parseLinkFieldIds(row.link_field_ids),
     // Same JSON-array contract as `form_fields.roles`; `parseFormFieldRoles`
     // keeps the three states distinct (null = unrestricted, [] = nobody).
     attachments_roles: parseFormFieldRoles(row.attachments_roles),
+    // NULL means "not configured" and is kept as NULL rather than expanded to
+    // DEFAULT_DOC_OPTIONS: the resolver does that at the point of use, so the
+    // designer can still tell "never configured" from "configured to the
+    // default" (docs/plans/per-form-document-options.md D9).
+    doc_options: parseDocOptions(row.doc_options),
   };
 }
 
+/**
+ * Parse the stored `doc_options` JSON. A malformed value becomes NULL — which
+ * resolves to the defaults — rather than throwing: a hand-edited row must not
+ * stop a document being generated. The write path validates with Zod.
+ */
+export function parseDocOptions(raw: DocOption[] | string | null | undefined): DocOption[] | null {
+  if (raw == null) return null;
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DocOption[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Apply the `link_field_ids` parse to every form row. */
-function parseFormRowList<T extends { link_field_ids?: number[] | string | null; attachments_roles?: string[] | string | null }>(rows: T[]): T[] {
+function parseFormRowList<
+  T extends {
+    link_field_ids?: number[] | string | null;
+    attachments_roles?: string[] | string | null;
+    doc_options?: DocOption[] | string | null;
+  }
+>(rows: T[]): T[] {
   return rows.map(parseFormRow);
 }
 
@@ -1528,7 +1568,9 @@ export async function getFormWithFields(id: number, organizationId?: number | nu
   const form = await getForm(id, organizationId);
   if (!form) return null;
   const fields = await listFormFields(id);
-  return { ...form, fields };
+  // The designer edits the variants alongside the form, so they travel with it
+  // (docs/plans/document-variants.md §4.1).
+  return { ...form, fields, document_templates: await listFormDocumentTemplates(id) };
 }
 
 // Every form that has a prefix, with the id it belongs to. Two callers need the
@@ -1690,6 +1732,14 @@ export async function updateForm(
     link_field_ids?: number[] | null;
     attachments_enabled?: boolean;
     attachments_roles?: string[] | null;
+    // Per-form document setup (docs/plans/per-form-document-options.md).
+    // `null` clears back to the global template / default options; absent leaves
+    // it unchanged.
+    doc_template_id?: string | null;
+    doc_options?: DocOption[] | null;
+    // Whole-list replacement (docs/plans/document-variants.md). `null` clears
+    // every variant; absent leaves them alone.
+    document_templates?: { label: string; template_id: string; statuses: string[] }[] | null;
     fields?: {
       id?: number;
       label: string;
@@ -1766,6 +1816,15 @@ export async function updateForm(
   const attachmentsRoles = Object.prototype.hasOwnProperty.call(data, "attachments_roles")
     ? data.attachments_roles
     : existing.attachments_roles;
+  // Per-form document setup. Same null-vs-absent rule as `doc_folder_id`: an
+  // explicit `null` clears the column (back to the global template / default
+  // options), an absent key leaves the admin's configuration alone.
+  const docTemplateId = Object.prototype.hasOwnProperty.call(data, "doc_template_id")
+    ? data.doc_template_id?.trim() || null
+    : existing.doc_template_id;
+  const docOptions = Object.prototype.hasOwnProperty.call(data, "doc_options")
+    ? data.doc_options
+    : existing.doc_options;
 
   await execute(
     `UPDATE dbo.forms SET title=@title, description=@description, status=@status,
@@ -1775,6 +1834,8 @@ export async function updateForm(
             link_field_ids=@linkFieldIds,
             attachments_enabled=@attachmentsEnabled,
             attachments_roles=@attachmentsRoles,
+            doc_template_id=@docTemplateId,
+            doc_options=@docOptions,
             updated_at=SYSUTCDATETIME() WHERE id=@id`,
     {
       id: formId,
@@ -1791,14 +1852,82 @@ export async function updateForm(
       // An explicit [] ("granted to nobody") is stored as '[]' and must not
       // collapse to NULL, which would mean "unrestricted".
       attachmentsRoles: attachmentsRoles ? JSON.stringify(attachmentsRoles) : null,
+      docTemplateId: docTemplateId ?? null,
+      // NULL means "not configured" — kept distinct from a stored default list so
+      // the designer can tell the two apart (D9).
+      docOptions: docOptions ? JSON.stringify(docOptions) : null,
     }
   );
 
   if (data.fields) {
     await reconcileFormFields(formId, data.fields);
   }
+  if (Object.prototype.hasOwnProperty.call(data, "document_templates")) {
+    await replaceFormDocumentTemplates(formId, data.document_templates ?? []);
+  }
 
   return getFormWithFields(formId);
+}
+
+// -----------------------------------------------------------------------------
+// Document template variants (docs/plans/document-variants.md §4.1)
+// -----------------------------------------------------------------------------
+
+/**
+ * Replace a form's template variants with `rows`, in the order given.
+ *
+ * Replace rather than diff: the list is small (2–3), it is edited as a whole in
+ * the designer, and a diff would have to invent an identity for rows the admin
+ * can reorder and relabel freely. `sort_order` is the array index, so the
+ * designer's order is the resolution order.
+ *
+ * A form with no variants keeps working: resolution falls back to the form's
+ * single template, then the global one.
+ */
+export async function replaceFormDocumentTemplates(
+  formId: number,
+  rows: { label: string; template_id: string; statuses: string[] }[]
+): Promise<void> {
+  await execute(`DELETE FROM dbo.form_document_templates WHERE form_id = @formId`, { formId });
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    await execute(
+      `INSERT INTO dbo.form_document_templates (form_id, label, template_id, statuses, sort_order)
+       VALUES (@formId, @label, @templateId, @statuses, @sortOrder)`,
+      {
+        formId,
+        label: r.label,
+        templateId: r.template_id,
+        statuses: JSON.stringify(r.statuses),
+        sortOrder: i,
+      }
+    );
+  }
+}
+
+/** A form's template variants, in designer order. */
+export async function listFormDocumentTemplates(formId: number): Promise<FormDocumentTemplate[]> {
+  const rows = await execute<FormDocumentTemplate & { statuses: string | string[] }>(
+    `SELECT id, form_id, label, template_id, statuses, sort_order, created_at, updated_at
+       FROM dbo.form_document_templates
+      WHERE form_id = @formId
+      ORDER BY sort_order, id`,
+    { formId }
+  );
+  return rows.map((r) => ({ ...r, statuses: parseStringArray(r.statuses) }));
+}
+
+/** Parse a JSON string array; a malformed value becomes [] rather than throwing. */
+function parseStringArray(raw: string[] | string | null | undefined): string[] {
+  if (raw == null) return [];
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
 }
 
 // Replace the form's fields in place. Existing fields (matched by id) are updated,
@@ -2003,6 +2132,15 @@ export interface SubmissionDetail extends SubmissionRow {
   // role. The card draws its controls from this, so a View-only role never sees a
   // button the server would refuse.
   document_capabilities: ("view" | "generate" | "overwrite")[];
+  // What the Generate Document panel asks for on THIS form
+  // (docs/plans/per-form-document-options.md). Always a usable list — an
+  // unconfigured form resolves to DEFAULT_DOC_OPTIONS — so the card never has to
+  // know about the fallback.
+  document_options: DocOption[];
+  // The form's template variants, in designer order (docs/plans/document-variants.md).
+  // Empty for a form that uses a single template. Sent so the card can label the
+  // variant a generated row used without a second request.
+  document_templates: FormDocumentTemplate[];
   // Files staff attached to this submission (docs/plans/staff-attachments.md).
   // Empty for a parent viewer — the bytes live in Drive and are internal.
   attachments: SubmissionAttachment[];
@@ -2696,6 +2834,8 @@ export async function getSubmissionDetail(
     documents_enabled: documentsEnabled,
     document_capabilities: documentCapabilities,
     document_folder_path: documentFolderPath,
+    document_options: resolveDocOptions(form),
+    document_templates: form ? await listFormDocumentTemplates(form.id) : [],
     test_assignments: testAssignments,
     test_assignments_enabled: testAssignmentsEnabled,
     attachments,

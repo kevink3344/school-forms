@@ -725,6 +725,8 @@ export default function StaffSubmissionDetail() {
             documents={detail.documents}
             capabilities={detail.document_capabilities ?? []}
             folderPath={detail.document_folder_path ?? null}
+            options={detail.document_options}
+            templates={detail.document_templates}
             onChanged={refreshDocuments}
             onViewPdf={(doc) => {
               setPreviewDoc(doc);

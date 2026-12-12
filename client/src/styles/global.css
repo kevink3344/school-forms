@@ -492,6 +492,19 @@ p { margin: 0; }
 }
 .doc-generate-hint svg { flex-shrink: 0; margin-top: 2px; }
 
+/* Per-form document setup (components/DocumentTemplatesEditor.tsx). A small
+   form-in-a-form: the designer's Document section already has folder and name
+   controls, and this groups the panel columns and the template variants beside
+   them without competing with them. */
+.doc-setup { border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; background: var(--panel-bg); }
+.doc-setup-title { margin: 0 0 2px; font-size: 0.8125rem; font-weight: 700; color: var(--text); }
+.doc-setup-help { margin: 0 0 10px; font-size: 0.75rem; color: var(--text-muted); }
+.doc-setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.doc-setup-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.doc-setup-field > span { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
+.doc-setup-template { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 8px; }
+.doc-setup-template .doc-setup-field { flex: 1; }
+
 /* The "this row has already produced a document" notice in the Document drawer.
    Body size and --text, not the 12px --text-muted of `.muted-note`: it is a
    sentence explaining why the fields below are locked, so it has to be read
@@ -1493,9 +1506,17 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
 }
 .pdf-toolbar-link:hover { background: var(--accent); color: #fff; }
 .pdf-stage {
-  position: relative; background: #595959; overflow: hidden; flex: 1; min-height: 0;
+  position: relative; background: #595959; overflow: auto; flex: 1; min-height: 0;
+  /* Rendered pdf.js pages stack down the stage, centred, with the grey backdrop
+     showing between them the way a PDF viewer does. */
+  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 12px;
 }
 .pdf-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: none; background: #fff; }
+/* One per PDF page, drawn by pdf.js (components/PdfViewer.tsx). */
+.pdf-page-canvas {
+  display: block; max-width: 100%; height: auto; background: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); border-radius: 2px;
+}
 .pdf-loading, .pdf-error {
   display: flex; align-items: center; justify-content: center; gap: 10px;
   width: 100%; color: #fff; font-size: 0.875rem; min-height: 280px;
@@ -1586,10 +1607,13 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
    column, where there is no neighbouring column to steal from and a nowrap title
    would just overflow the card. */
 @media (min-width: 901px) {
-  .form-title-cell { display: flex; align-items: center; min-width: 0; }
+  .form-title-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .form-title-cell .link-name {
     min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  /* The badge is a flex child now, so it must not shrink when a long title is
+     ellipsized beside it. */
+  .form-title-cell .form-id-badge { flex-shrink: 0; }
 }
 
 /* Card queue (matches staff-screen.html) */

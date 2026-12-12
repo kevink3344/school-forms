@@ -305,6 +305,14 @@ export interface Form {
   // Document file-name template (docs/plans/document-naming.md §6.1); null = the
   // built-in name `<Submission ID>-<Student Name>-<Course Title>-<Status>`.
   doc_name_template: string | null;
+  // The Google Doc this form copies. NULL → the global template
+  // (docs/plans/per-form-document-options.md D7). Used when no variant below
+  // claims the document's Status.
+  doc_template_id: string | null;
+  // What the Generate Document panel asks for (D3/D5). NULL → the CDM defaults.
+  doc_options: DocOption[] | null;
+  // Template variants, in designer order (docs/plans/document-variants.md).
+  document_templates: FormDocumentTemplate[];
   // Optional link to the source Google Form this form mirrors. Shown to staff so
   // they can open it. Purely informational — no API integration.
   google_form_url: string | null;
@@ -542,9 +550,42 @@ export interface PromoteAdhocResult {
 export type DocumentStatus = "Pending" | "Completed" | "Failed";
 
 // The Status a staff member picks in the Generate Document panel's row. It is
-// written into the template's `Phase 1 Result:` label.
+// written into the template's status label.
+//
+// ★ Not a fixed list any more (docs/plans/per-form-document-options.md D10): the
+// values come from the form's own `document_options`, so a Gov form offers
+// Selected / Not Selected while a CDM form offers Met / Not Met. These constants
+// remain only as the DEFAULT, and the server is the authority on what a form
+// accepts.
 export const REPORT_STATUSES = ["Met", "Not Met"] as const;
-export type ReportStatus = (typeof REPORT_STATUSES)[number];
+export type ReportStatus = string;
+
+// -----------------------------------------------------------------------------
+// Per-form document options (docs/plans/per-form-document-options.md)
+// -----------------------------------------------------------------------------
+export type DocOptionKey = "course_title" | "report_status";
+export type DocOptionKind = "text" | "select";
+
+export interface DocOption {
+  key: DocOptionKey;
+  kind: DocOptionKind;
+  label: string;
+  doc_label: string;
+  required: boolean;
+  max_length?: number;
+  options?: string[];
+  default?: string;
+}
+
+/** A document template variant (docs/plans/document-variants.md §4.1). */
+export interface FormDocumentTemplate {
+  id: number;
+  form_id: number;
+  label: string;
+  template_id: string;
+  statuses: string[];
+  sort_order: number;
+}
 
 // A generated Google Doc record for a submission. One row = one pending document
 // created from the Generate Document panel (docs/plans/google-doc.md §16).
@@ -562,6 +603,10 @@ export interface Document {
   folder_path: string | null;
   file_name: string | null;
   status: DocumentStatus;
+  // WHICH template produced this row (docs/plans/document-variants.md V4).
+  // NULL when the form/global fallback was used. The card maps it back to the
+  // variant's label so staff can see which letter went out.
+  doc_template_id: string | null;
   created_by: number | null;
   created_at: string;
   updated_at: string;
@@ -582,6 +627,9 @@ export function documentIsUsed(doc: Pick<Document, "status" | "document_id">): b
 // its school + the label fields used to name/fill the doc.
 export interface DocumentRow extends Document {
   public_id: string;
+  // Which form this document belongs to, for the Documents page's form filter.
+  form_id: number;
+  form_title: string | null;
   school_id: number | null;
   school_name: string | null;
   student_name: string | null;
@@ -672,6 +720,13 @@ export interface SubmissionDetail extends Submission {
   // newly generated document will use. Null when no folder is configured (the
   // files go to the Drive root) or for a parent viewer.
   document_folder_path: string | null;
+  // What the Generate Document panel asks for on THIS form
+  // (docs/plans/per-form-document-options.md). Always usable — the server
+  // resolves an unconfigured form to the CDM defaults.
+  document_options: DocOption[];
+  // The form's template variants, in designer order
+  // (docs/plans/document-variants.md). Empty for a single-template form.
+  document_templates: FormDocumentTemplate[];
   // Test Assigned (docs/plans/test-assigned.md §6). Empty for a parent viewer,
   // and empty when the Settings switch is off — the rows are kept, just hidden.
   test_assignments: TestAssignment[];
