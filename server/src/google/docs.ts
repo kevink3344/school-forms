@@ -636,6 +636,23 @@ export async function resolveTemplateForRow(
 }
 
 /**
+ * The message a row fails with when no template resolves at all.
+ *
+ * ★ Without this, the copy is attempted with an empty file id and the row shows
+ * Google's bare "Required" — which names neither the problem nor the fix. This
+ * is the misconfiguration a form is most likely to have (no variant matching the
+ * status, no form template, no global default).
+ */
+export function noTemplateMessage(formTitle: string | null | undefined, status: string | null): string {
+  const form = formTitle?.trim() ? `"${formTitle.trim()}"` : "this form";
+  const forStatus = status?.trim() ? ` for status "${status.trim()}"` : "";
+  return (
+    `No Google Doc template is configured for ${form}${forStatus}. ` +
+    "Set one in the Form Designer's Document section (or the global GOOGLE_DOC_TEMPLATE_ID), then retry."
+  );
+}
+
+/**
  * Run the Google-side generation for a specific document row: read the
  * submission's CURRENT values, resolve the per-school folder (under the form's
  * Drive parent), copy the template, fill the placeholders, and mark the row
@@ -678,6 +695,9 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
       row.doc_template_id?.trim()
         ? { templateId: row.doc_template_id.trim(), source: "stored" as const }
         : await resolveTemplateForRow(submission.form_id, row.report_status, form?.doc_template_id ?? null);
+    // Fail with something actionable rather than letting the empty id reach the
+    // Drive API (see noTemplateMessage).
+    if (!template.templateId.trim()) throw new Error(noTemplateMessage(form?.title, row.report_status));
     // The form's own naming template, or the built-in name when it has none
     // (docs/plans/document-naming.md §5.1, decision D2).
     const { name: baseName } = renderDocumentName(form?.doc_name_template ?? null, {

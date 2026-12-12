@@ -308,26 +308,38 @@ p { margin: 0; }
    They live inside .main rather than above .body-flex because .sidebar and
    .sidebar-overlay are `position: fixed` from --banner-h down: flow content
    placed above the body row would be overlapped by the open drawer.
-   The accent left edge is what separates a notice from the page's own content
-   at a glance; there is no shadow, because up to three of these stack and three
-   stacked card shadows read as three floating panels. */
-.sysmsg-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+
+   ★ The strip is a BAR, not a card: it spans the full width directly under the
+   title bar, with no side margin, no rounding and no shadow, so it reads as part
+   of the chrome rather than as the first item of page content. The negative
+   margins cancel .main's padding (20px 24px, 16px 14px on phones) so the bar's
+   edges meet the sidebar and the viewport edge; the bottom margin restores the
+   gap to the page's own header. */
+.sysmsg-stack {
+  display: flex; flex-direction: column;
+  margin: -20px -24px 20px;
+  background: var(--card-bg);
+  border-bottom: 1px solid var(--border);
+}
 .sysmsg {
   display: flex; align-items: flex-start; gap: 12px;
-  padding: 12px 14px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius);
+  padding: 14px 24px;
+  /* A hairline between two stacked notices, and none above the first. */
+  border-top: 1px solid var(--line-soft);
 }
-.sysmsg-icon { flex-shrink: 0; display: inline-flex; margin-top: 1px; color: var(--accent); }
+.sysmsg:first-child { border-top: none; }
+.sysmsg-icon { flex-shrink: 0; display: inline-flex; margin-top: 2px; color: var(--accent); }
 /* min-width:0 is required, not cosmetic: a flex item's automatic minimum size is
    its content's, so a long unbroken token in an admin's description would widen
-   the item and push the close button out of the card instead of wrapping. */
+   the item and push the close button out of the bar instead of wrapping. */
 .sysmsg-text { flex: 1; min-width: 0; }
-.sysmsg-title { margin: 0; font-size: 0.875rem; font-weight: 700; color: var(--text); }
+/* Title and body read as one paragraph — the title is a lead-in, not a heading
+   with its own line — so the block flows inline and wraps naturally. */
+.sysmsg-title {
+  display: inline; margin: 0; font-size: 0.875rem; font-weight: 700; color: var(--text);
+}
 .sysmsg-body {
-  margin: 4px 0 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text);
+  display: inline; margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text);
   /* An admin-authored description keeps the line breaks it was typed with.
      `pre-wrap` rather than `pre-line`: a pasted list should keep its indentation,
      and `pre-line` would collapse it. `anywhere` is the wrap-safety net for a
@@ -335,15 +347,21 @@ p { margin: 0; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* The gap between the lead-in and the description, written on the body so a
+   notice with no description (a real state) does not end in a trailing space. */
+.sysmsg-body::before { content: " "; }
 /* An inline failure of the close action. There is no red token in this theme —
    the established error treatment is --vacant-fg on --orange-tint (see
    .alert-error), so the text uses the same foreground as the alert box does. */
 .sysmsg-error { margin: 6px 0 0; font-size: 0.75rem; color: var(--vacant-fg); }
-.sysmsg-close { flex-shrink: 0; width: 28px; height: 28px; }
-/* The audience badge sits under the description, inside the card. Its own block
-   wrapper carries the top margin so the pill keeps `display: inline-flex` from
-   .badge — vertical margins on an inline-level box are the fussy kind, and the
-   space above a badge is not worth depending on that. */
+/* A muted, smaller X than the shared .icon-button: the bar is chrome and the
+   close action is secondary to the notice itself. */
+.sysmsg-close { flex-shrink: 0; width: 26px; height: 26px; margin-top: -3px; color: var(--text-muted); }
+/* The audience badge sits on the line below the text, aligned with it (the
+   icon's column is skipped), keeping the bar short. Its own block wrapper
+   carries the top margin so the pill keeps `display: inline-flex` from .badge —
+   vertical margins on an inline-level box are the fussy kind, and the space
+   above a badge is not worth depending on that. */
 .sysmsg-meta { margin-top: 8px; }
 /* NOTE the compound selector — it is required, not stylistic. As a bare
    `.sysmsg-audience` this rule has the same specificity as `.badge` (0,1,0 each),
@@ -368,7 +386,7 @@ p { margin: 0; }
      the badge's own backdrop, so a border in that colour would be invisible. */
 .badge.sysmsg-audience {
   font-size: 0.6875rem;
-  padding: 2px 8px;
+  padding: 1px 8px;
   color: var(--text);
   background: var(--panel-bg);
   border: 1px solid var(--border);
@@ -2023,6 +2041,14 @@ table.grid tbody td.grid-col-bulk.grid-cell-saved-td { background: var(--filled-
 
   .main {
     padding: 16px 14px;
+  }
+
+  /* The notice bar cancels .main's phone padding so it still meets both edges. */
+  .sysmsg-stack {
+    margin: -16px -14px 16px;
+  }
+  .sysmsg {
+    padding: 12px 14px;
   }
 
   /* Page head: stack title and actions */
