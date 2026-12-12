@@ -18,6 +18,10 @@ import { api, ApiError } from "../lib/api";
 
 const TOKENS = [
   "Student Name",
+  // The two halves, for forms that ask for them separately (the Gov School form
+  // has First Name / Last Name and no combined field).
+  "First Name",
+  "Last Name",
   "Status",
   "Course Title",
   "Date",

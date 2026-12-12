@@ -682,6 +682,10 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
     // (docs/plans/document-naming.md §5.1, decision D2).
     const { name: baseName } = renderDocumentName(form?.doc_name_template ?? null, {
       studentName: labelValue(values, "student name"),
+      // The halves, for a form that asks for them separately (the Gov School
+      // form does, and has no combined field at all).
+      firstName: labelValue(values, "first name"),
+      lastName: labelValue(values, "last name"),
       status: row.report_status?.trim() || labelValue(values, "did student meet criteria?"),
       courseTitle: row.course_title?.trim() || labelValue(values, "next course in sequence"),
       schoolName: schoolName ?? "",

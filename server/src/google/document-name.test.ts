@@ -21,6 +21,9 @@ import {
 
 const ctx: NameContext = {
   studentName: "Amy Anderson",
+  // The halves, for a form that asks for them separately (the Gov School form).
+  firstName: "Amy",
+  lastName: "Anderson",
   status: "Met",
   courseTitle: "Math I",
   schoolName: "Broughton High School",
@@ -51,6 +54,19 @@ describe("renderDocumentName", () => {
 
   it("matches tokens case-insensitively", () => {
     expect(renderDocumentName("{student name}-{STATUS}", ctx).name).toBe("Amy Anderson-Met");
+  });
+
+  it("builds a name from First + Last on a form with no combined Student Name", () => {
+    // The Gov School form asks for the two halves and has no "Student Name"
+    // field at all, so `{Student Name}` rendered empty there and the file name
+    // lost the person it is about.
+    const gov = { ...ctx, studentName: "", firstName: "Amara", lastName: "Okafor" };
+    expect(renderDocumentName("{First Name}-{Last Name}-{Status}", gov).name).toBe(
+      "Amara-Okafor-Met"
+    );
+    // The combined token stays EMPTY on that form — which is why the halves
+    // exist. (Empty segments collapse, so a bare `{Student Name}` yields "".)
+    expect(renderDocumentName("{Student Name}", gov).name).toBe("");
   });
 
   it("renders every documented token", () => {

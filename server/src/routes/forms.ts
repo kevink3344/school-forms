@@ -22,7 +22,7 @@ import { requireAuth, requireRoles } from "../auth.js";
 import { createFormSchema, updateFormSchema, setVisibilitySchema } from "../schemas.js";
 import { validateDriveFolder, resolveDocumentFolderPath } from "../google/docs.js";
 import { renderDocumentName, schoolYearFor, type NameContext } from "../google/document-name.js";
-import { FORM_STATUS } from "../db/schema.js";
+import { FORM_STATUS, resolveDocOptions } from "../db/schema.js";
 import { canAccessForm } from "../access/formAccess.js";
 import { getPrivateSince, listAvailableFormsFor, setFormVisibility } from "../db/formAccess.js";
 
@@ -380,12 +380,25 @@ formsRouter.post("/:id/document-name-preview", requireAuth, requireRoles("admin"
     };
     const school = sample?.school_id ? await getSchool(sample.school_id) : null;
 
+    // ★ `{Status}` is the GENERATE DOCUMENT panel's Status, not a form answer.
+    // It used to read the CDM answer "Did Student meet criteria?", which a Gov
+    // School form does not have — so `{Status}` previewed blank on exactly the
+    // form that needs it most. The panel's own option list is the right source:
+    // its default is what a new row would start with, and it is the value the
+    // generated file name will actually carry.
+    const statusOption = resolveDocOptions(form).find((o) => o.key === "report_status");
+    const previewStatus =
+      statusOption?.default ?? statusOption?.options?.[0] ?? byLabel("did student meet criteria?");
+
     const ctx: NameContext = {
       studentName: sample ? byLabel("student name") : "Sample Student",
-      // The preview has no document ROW (no Status/Course Title typed yet), so it
-      // uses the form's own answers — which is exactly what a legacy row would
-      // fall back to, and the closest honest guess.
-      status: sample ? byLabel("did student meet criteria?") : "Met",
+      // The halves, for a form that asks for them separately. The sample
+      // placeholders are only used when there is no submission to preview from.
+      firstName: sample ? byLabel("first name") : "Sample",
+      lastName: sample ? byLabel("last name") : "Student",
+      // The preview has no document ROW (no Status/Course Title typed yet), so
+      // the panel's default stands in for what staff will pick.
+      status: previewStatus || "Met",
       courseTitle: sample ? byLabel("next course in sequence") : "Math I",
       schoolName: school?.name ?? (sample ? "" : "Sample School"),
       submissionId: sample?.public_id ?? "SUB-00000",

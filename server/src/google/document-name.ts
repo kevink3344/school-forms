@@ -18,6 +18,13 @@
 /** The tokens a template may use. One list, read by the renderer and by the UI. */
 export const DOC_NAME_TOKENS = [
   "Student Name",
+  // ★ The two halves, for forms that never ask for a combined name. The Gov
+  // School form has separate "First Name" / "Last Name" fields and no "Student
+  // Name" at all, so `{Student Name}` rendered empty there and the file name
+  // lost the person it is about. A form that DOES have a combined field still
+  // works — `{First Name} {Last Name}` is simply not the only way to say it.
+  "First Name",
+  "Last Name",
   "Status",
   "Course Title",
   "Date",
@@ -33,6 +40,9 @@ export type DocNameToken = (typeof DOC_NAME_TOKENS)[number];
 /** Everything a template can read. Built from data the generator already holds. */
 export interface NameContext {
   studentName: string;
+  /** The two halves, when the form answers them separately. Empty otherwise. */
+  firstName?: string;
+  lastName?: string;
   status: string;
   courseTitle: string;
   schoolName: string;
@@ -118,6 +128,10 @@ function tokenValue(token: DocNameToken, ctx: NameContext): string {
   switch (token) {
     case "Student Name":
       return ctx.studentName;
+    case "First Name":
+      return ctx.firstName ?? "";
+    case "Last Name":
+      return ctx.lastName ?? "";
     case "Status":
       return ctx.status;
     case "Course Title":
