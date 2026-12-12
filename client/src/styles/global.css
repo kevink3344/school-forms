@@ -504,6 +504,13 @@ p { margin: 0; }
 .doc-setup-field > span { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
 .doc-setup-template { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 8px; }
 .doc-setup-template .doc-setup-field { flex: 1; }
+/* The per-row reason a save is refused, directly under the row that causes it
+   (see DocumentTemplatesEditor): the page-level banner is hundreds of pixels
+   away, so an incomplete row looked like a save that silently did nothing. */
+.doc-setup-row-error {
+  margin: -2px 0 10px; font-size: 0.75rem; line-height: 1.4;
+  color: var(--danger, #b93040); font-weight: 600;
+}
 
 /* The "this row has already produced a document" notice in the Document drawer.
    Body size and --text, not the 12px --text-muted of `.muted-note`: it is a

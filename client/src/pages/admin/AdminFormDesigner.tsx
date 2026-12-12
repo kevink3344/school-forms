@@ -421,6 +421,13 @@ export default function AdminFormDesigner() {
       setDirty(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save form");
+      // ★ Bring the banner into view. The designer is thousands of pixels tall
+      // and the error renders at the TOP, so a refused save — a template with no
+      // status, say — looked like the Save button doing nothing at all. Scrolling
+      // to it is what turns a silent non-event into a visible failure.
+      window.requestAnimationFrame(() => {
+        document.getElementById("form-save-error")?.scrollIntoView({ block: "center" });
+      });
     } finally {
       setSaving(false);
     }
@@ -564,6 +571,8 @@ export default function AdminFormDesigner() {
 
       {error && (
         <div
+          id="form-save-error"
+          role="alert"
           style={{
             background: "rgb(255,232,234)",
             color: "rgb(186,48,64)",

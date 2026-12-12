@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import type { DocOption, FormDocumentTemplate } from "../types";
 
@@ -45,6 +46,20 @@ export function DocumentTemplatesEditor({
   const statusOption = options.find((o) => o.key === "report_status");
   const titleOption = options.find((o) => o.key === "course_title");
   const statusValues = statusOption?.options ?? [];
+
+  // The raw text of the comma-separated Status field. See the note on the input:
+  // deriving it from `statusValues` on every render makes a comma untypeable.
+  const [statusText, setStatusText] = useState(statusValues.join(", "));
+  // Re-sync when the stored values change from OUTSIDE this field — a form load,
+  // or a template row that dropped a status. Compared on the parsed list, so
+  // typing "Met," (which parses back to ["Met"]) does not clobber the text.
+  const storedKey = statusValues.join("\u0000");
+  useEffect(() => {
+    setStatusText(statusValues.join(", "));
+    // Deliberately keyed on the stored list only; `statusValues` is a new array
+    // each render and would reset the field on every keystroke.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedKey]);
 
   const patchOption = (key: DocOption["key"], patch: Partial<DocOption>) => {
     onOptionsChange(options.map((o) => (o.key === key ? { ...o, ...patch } : o)));
@@ -101,12 +116,21 @@ export function DocumentTemplatesEditor({
         </label>
         <label className="doc-setup-field">
           <span>Status values (comma separated)</span>
+          {/* ★ Controlled by LOCAL text, not by `statusValues.join(", ")`.
+              Re-deriving the value from the parsed list on every keystroke threw
+              away the separator the moment it was typed — you could not enter a
+              comma at all, because "Met," parses back to ["Met"] and re-renders
+              as "Met". The raw string is kept here and parsed on change; the
+              field only re-syncs from the stored values when they change from
+              somewhere else (a form load, or a template row removing a status). */}
           <input
             type="text"
-            value={statusValues.join(", ")}
+            value={statusText}
             placeholder="Met, Not Met"
             onChange={(e) => {
-              const next = e.target.value
+              const raw = e.target.value;
+              setStatusText(raw);
+              const next = raw
                 .split(",")
                 .map((s) => s.trim())
                 .filter(Boolean);
@@ -116,6 +140,7 @@ export function DocumentTemplatesEditor({
                 default: next.includes(statusOption?.default ?? "") ? statusOption?.default : next[0],
               });
             }}
+            onBlur={() => setStatusText(statusValues.join(", "))}
           />
         </label>
       </div>
@@ -129,58 +154,86 @@ export function DocumentTemplatesEditor({
         template.
       </p>
 
-      {templates.map((t, i) => (
-        <div className="doc-setup-template" key={i}>
-          <label className="doc-setup-field">
-            <span>Label</span>
-            <input
-              type="text"
-              maxLength={60}
-              placeholder="Selected"
-              value={t.label}
-              onChange={(e) => patchTemplate(i, { label: e.target.value })}
-            />
-          </label>
-          <label className="doc-setup-field" style={{ flex: 2 }}>
-            <span>Google Doc ID</span>
-            <input
-              type="text"
-              maxLength={255}
-              placeholder="1oklPOrirpRDkk2-…"
-              value={t.template_id}
-              onChange={(e) => patchTemplate(i, { template_id: e.target.value })}
-            />
-          </label>
-          <label className="doc-setup-field">
-            <span>Statuses</span>
-            <select
-              multiple
-              value={t.statuses}
-              onChange={(e) =>
-                patchTemplate(i, {
-                  statuses: [...e.target.selectedOptions].map((o) => o.value),
-                })
-              }
-              style={{ minHeight: 34 }}
-            >
-              {statusValues.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={`Remove the ${t.label || "unnamed"} template`}
-            title="Remove this template"
-            onClick={() => onTemplatesChange(templates.filter((_, j) => j !== i))}
-          >
-            <Trash2 size={14} />
-          </button>
-        </div>
-      ))}
+      {templates.map((t, i) => {
+        // ★ The reason a save is refused, shown ON the row that causes it.
+        // The server rejects a template with no statuses ("A template must claim
+        // at least one status") and the designer's error banner sits at the very
+        // top of a 6000px page — 500px above this editor — so a failed save
+        // looked like nothing happened at all. A row that is filled in but claims
+        // no status is the likeliest mistake: "+ Add template" creates exactly
+        // that shape.
+        const missingStatuses = t.label.trim() && t.template_id.trim() && t.statuses.length === 0;
+        return (
+          <div key={i}>
+            <div className="doc-setup-template">
+              <label className="doc-setup-field">
+                <span>Label</span>
+                <input
+                  type="text"
+                  maxLength={60}
+                  placeholder="Selected"
+                  value={t.label}
+                  onChange={(e) => patchTemplate(i, { label: e.target.value })}
+                />
+              </label>
+              <label className="doc-setup-field" style={{ flex: 2 }}>
+                <span>Google Doc ID</span>
+                <input
+                  type="text"
+                  maxLength={255}
+                  placeholder="1oklPOrirpRDkk2-…"
+                  value={t.template_id}
+                  onChange={(e) => patchTemplate(i, { template_id: e.target.value })}
+                />
+              </label>
+              <label className="doc-setup-field">
+                <span>
+                  Statuses{" "}
+                  {missingStatuses && (
+                    <span style={{ color: "var(--danger, #b93040)", fontWeight: 700 }}>*</span>
+                  )}
+                </span>
+                <select
+                  multiple
+                  aria-invalid={missingStatuses ? true : undefined}
+                  title="Select at least one status (Ctrl/Cmd-click for more)"
+                  value={t.statuses}
+                  onChange={(e) =>
+                    patchTemplate(i, {
+                      statuses: [...e.target.selectedOptions].map((o) => o.value),
+                    })
+                  }
+                  style={{
+                    minHeight: 34,
+                    ...(missingStatuses ? { borderColor: "var(--danger, #b93040)" } : {}),
+                  }}
+                >
+                  {statusValues.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`Remove the ${t.label || "unnamed"} template`}
+                title="Remove this template"
+                onClick={() => onTemplatesChange(templates.filter((_, j) => j !== i))}
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+            {missingStatuses && (
+              <div className="doc-setup-row-error" role="alert">
+                Choose at least one status for &ldquo;{t.label}&rdquo; — a template with no status
+                is never used, and the form cannot be saved while it has one.
+              </div>
+            )}
+          </div>
+        );
+      })}
 
       <button
         type="button"
