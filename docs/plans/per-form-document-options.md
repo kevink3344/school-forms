@@ -326,19 +326,18 @@ plain columns, then add each FK in its own batch behind `fkGuard` +
 skips the constraint.
 
 **The Gov form's document configuration is DATA, not code.** Deploying the code
-does not carry `doc_options` or the template variants with it. After the code is
-deployed, copy them with:
+does not carry `doc_options` or the template variants with it. They are
+configured per environment in the Form Designer — the Gov School form's
+**Generate Document panel** section — by setting the first column label to
+`Title`, the Status values to `Selected, Not Selected`, and adding one template
+row per letter (Selected / Not Selected) with its Google Doc id and status.
 
-```bash
-# from server/ — SOURCE is the DB_* SQL Server, TARGET is TURSO_DB_*
-npx tsx src/db/copy-gov-doc-config.ts --from-code=GOVS            # dry run
-npx tsx src/db/copy-gov-doc-config.ts --from-code=GOVS --confirm  # apply
-```
-
-It copies only the form's `doc_template_id`, `doc_options` and template
-variants — no submissions, no documents. It never creates the target form: if
-the code is absent there, it stops and says so, because creating a form is a
-designer action.
+★ Deliberately manual, not scripted. An earlier revision shipped a
+`copy-gov-doc-config.ts` helper to copy this configuration between databases; it
+was removed once the configuration had been entered directly on each
+environment. A one-off migration script is a second way to write the same rows,
+and it has to be kept in step with the designer's validation — the designer is
+the supported path, and it validates what it writes.
 
 ---
 
