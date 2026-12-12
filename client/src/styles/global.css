@@ -333,13 +333,10 @@ p { margin: 0; }
    its content's, so a long unbroken token in an admin's description would widen
    the item and push the close button out of the bar instead of wrapping. */
 .sysmsg-text { flex: 1; min-width: 0; }
-/* Title and body read as one paragraph — the title is a lead-in, not a heading
-   with its own line — so the block flows inline and wraps naturally. */
-.sysmsg-title {
-  display: inline; margin: 0; font-size: 0.875rem; font-weight: 700; color: var(--text);
-}
+/* The title is a lead-in on its own line; the description starts on the next. */
+.sysmsg-title { margin: 0; font-size: 0.875rem; font-weight: 700; color: var(--text); }
 .sysmsg-body {
-  display: inline; margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text);
+  margin: 2px 0 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text);
   /* An admin-authored description keeps the line breaks it was typed with.
      `pre-wrap` rather than `pre-line`: a pasted list should keep its indentation,
      and `pre-line` would collapse it. `anywhere` is the wrap-safety net for a
@@ -347,9 +344,6 @@ p { margin: 0; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-/* The gap between the lead-in and the description, written on the body so a
-   notice with no description (a real state) does not end in a trailing space. */
-.sysmsg-body::before { content: " "; }
 /* An inline failure of the close action. There is no red token in this theme —
    the established error treatment is --vacant-fg on --orange-tint (see
    .alert-error), so the text uses the same foreground as the alert box does. */
