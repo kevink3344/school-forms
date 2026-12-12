@@ -287,9 +287,17 @@ export async function resolveFormFolderId(formId: number): Promise<string | null
 }
 
 /**
- * How the template label maps to the field label in the submission's answers.
- * Case-insensitive. `Student Name` and `School Name` etc. are the literal labels
- * stored on the form; `School` is the parent-side "School" answer label.
+ * How a template token maps to the field label in the submission's answers.
+ * Case-insensitive.
+ *
+ * ★ Each entry is a LIST of acceptable answer labels, tried in order. Forms do
+ * not agree on what they call the same thing: the CDM form's field is "School",
+ * the Gov School form's is "School Name". A single-label map silently produced an
+ * empty value on whichever form used the other spelling — a Gov letter's
+ * `[SchoolName]` rendered blank while the same token worked on CDM.
+ *
+ * `Student Name` is likewise a list, for the same reason: a form may ask for the
+ * two halves separately instead (handled in `buildLabelMappings`).
  *
  * ★ `Course Title` and `Phase 1 Result` are NOT here any more. Since the Generate
  * Document panel (docs/plans/google-doc.md §16) each document row carries its own
@@ -297,10 +305,22 @@ export async function resolveFormFolderId(formId: number): Promise<string | null
  * answer-derived values remain only as the fallback for rows created by the
  * retired staff-only checkbox — see `LEGACY_LABEL_TO_FIELD`.
  */
-const LABEL_TO_FIELD: Record<string, string> = {
-  "Student Name": "Student Name",
-  "School Name": "School",
+const LABEL_TO_FIELD: Record<string, string[]> = {
+  "Student Name": ["Student Name"],
+  "School Name": ["School Name", "School"],
 };
+
+/** The first of `labels` that the submission actually answers, else "". */
+function firstAnswer(
+  byLabel: Map<string, string | number | boolean | string[] | null>,
+  labels: string[]
+): string | number | boolean | string[] | null {
+  for (const label of labels) {
+    const value = byLabel.get(label.trim().toLowerCase());
+    if (value !== undefined && value !== null && String(value).trim() !== "") return value;
+  }
+  return null;
+}
 
 /** The pre-panel sources, used only for rows whose own inputs are NULL. */
 const LEGACY_LABEL_TO_FIELD: Record<string, string> = {
@@ -368,9 +388,8 @@ export function buildLabelMappings(
   );
   const mappings: { label: string; value: string }[] = [];
 
-  for (const [label, field] of Object.entries(LABEL_TO_FIELD)) {
-    const value = byLabel.get(field.trim().toLowerCase());
-    mappings.push({ label, value: toText(value ?? null) });
+  for (const [label, fields] of Object.entries(LABEL_TO_FIELD)) {
+    mappings.push({ label, value: toText(firstAnswer(byLabel, fields)) });
   }
 
   // The salutation (docs/plans/document-variants.md V8). The Gov letters end
@@ -382,7 +401,7 @@ export function buildLabelMappings(
   // combined "Student Name" field: the Gov School form asks for the two halves
   // separately, and reading only the combined label left its letters addressed
   // to nobody.
-  const studentName = byLabel.get(LABEL_TO_FIELD["Student Name"].trim().toLowerCase());
+  const studentName = firstAnswer(byLabel, LABEL_TO_FIELD["Student Name"]);
   const firstName = byLabel.get("first name");
   const lastName = byLabel.get("last name");
   const recipient =

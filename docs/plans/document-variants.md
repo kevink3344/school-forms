@@ -41,6 +41,13 @@
 > short `M/D/YY h:MMAM` stamp the CDM templates use beside other metadata. The
 > CDM form can be migrated to brackets at leisure — both keep working, and a
 > template never has to be edited before it generates correctly.
+>
+> **`[SchoolName]` accepts either answer label.** Forms do not agree on what to
+> call the school: the CDM form's field is **"School"**, the Gov School form's is
+> **"School Name"**. A single-label map rendered the Gov letters' `[SchoolName]`
+> blank while the same token worked on CDM. The label map is now a list tried in
+> order (`["School Name", "School"]`), so neither form needs renaming — which
+> matters, because the label is what parents see on the form.
 
 ---
 
