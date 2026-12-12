@@ -2423,6 +2423,15 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
   // the table is also listed in SUBMISSION_CHILD_TABLES so the permanent delete
   // removes it explicitly.
   // ---------------------------------------------------------------------
+  // ★ The foreign keys are NOT declared inline. `test_assignments` and
+  // `form_document_templates` declare `INT` columns, which is right for the
+  // database this app created — but the database it did not create (staging)
+  // declares `submissions.id` / `forms.id` / `users.id` as `BIGINT`, and a FK
+  // between the two types is refused outright (error 1750). Inline, that refusal
+  // fails the whole CREATE TABLE, so the table never appears and every query
+  // naming it answers "Invalid object name". The FKs are added in their own
+  // guarded batches below, and only where the two columns agree — the same rule
+  // `school_name_aliases` follows.
   `IF OBJECT_ID('dbo.test_assignments', 'U') IS NULL
    CREATE TABLE dbo.test_assignments (
      id            INT IDENTITY(1,1) PRIMARY KEY,
@@ -2432,10 +2441,16 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
      created_by    INT NULL,
      created_at    DATETIME2 NOT NULL CONSTRAINT DF_test_assignments_created_at DEFAULT SYSUTCDATETIME(),
      updated_at    DATETIME2 NOT NULL CONSTRAINT DF_test_assignments_updated_at DEFAULT SYSUTCDATETIME(),
-     CONSTRAINT FK_test_assignments_submission FOREIGN KEY (submission_id) REFERENCES dbo.submissions(id) ON DELETE CASCADE,
-     CONSTRAINT FK_test_assignments_creator FOREIGN KEY (created_by) REFERENCES dbo.users(id) ON DELETE SET NULL,
      CONSTRAINT CK_test_assignments_assigned CHECK (assigned IN ('Yes','No'))
    );`,
+  `${fkGuard("test_assignments", "submission_id", "submissions")}
+     AND ${isSameTypeAs("test_assignments", "submission_id", "submissions", "id")}
+     ALTER TABLE dbo.test_assignments ADD CONSTRAINT FK_test_assignments_submission
+       FOREIGN KEY (submission_id) REFERENCES dbo.submissions(id) ON DELETE CASCADE;`,
+  `${fkGuard("test_assignments", "created_by", "users")}
+     AND ${isSameTypeAs("test_assignments", "created_by", "users", "id")}
+     ALTER TABLE dbo.test_assignments ADD CONSTRAINT FK_test_assignments_creator
+       FOREIGN KEY (created_by) REFERENCES dbo.users(id) ON DELETE SET NULL;`,
 
   // Its own batch (error 207), declared through indexGuard so
   // expectedIndexNames() sees it and the boot-time "N indexes MISSING" warning
@@ -2484,9 +2499,15 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
      sort_order  INT NOT NULL CONSTRAINT DF_form_doc_templates_sort DEFAULT 0,
      created_at  DATETIME2 NOT NULL CONSTRAINT DF_form_doc_templates_created DEFAULT SYSUTCDATETIME(),
      updated_at  DATETIME2 NOT NULL CONSTRAINT DF_form_doc_templates_updated DEFAULT SYSUTCDATETIME(),
-     CONSTRAINT FK_form_doc_templates_form FOREIGN KEY (form_id) REFERENCES dbo.forms(id) ON DELETE CASCADE,
      CONSTRAINT CK_form_doc_templates_statuses CHECK (ISJSON(statuses) = 1)
    );`,
+  // The FK in its own guarded batch, for the reason given above `test_assignments`:
+  // staging's `forms.id` is `BIGINT`, and an inline INT→BIGINT FK would refuse
+  // the whole CREATE TABLE.
+  `${fkGuard("form_document_templates", "form_id", "forms")}
+     AND ${isSameTypeAs("form_document_templates", "form_id", "forms", "id")}
+     ALTER TABLE dbo.form_document_templates ADD CONSTRAINT FK_form_doc_templates_form
+       FOREIGN KEY (form_id) REFERENCES dbo.forms(id) ON DELETE CASCADE;`,
   `${indexGuard("IX_form_doc_templates_form", "form_document_templates", ["form_id", "sort_order"])}
      CREATE INDEX IX_form_doc_templates_form ON dbo.form_document_templates(form_id, sort_order);`,
 ];

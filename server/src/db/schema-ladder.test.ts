@@ -125,4 +125,51 @@ describe("SQL Server schema ladder — ordering", () => {
     expect(createDocuments).toBeGreaterThanOrEqual(0);
     expect(addReportStatus).toBeGreaterThan(createDocuments);
   });
+
+  /**
+   * A CREATE TABLE must not declare a foreign key INLINE.
+   *
+   * Staging's database was not created by this ladder and declares its ids as
+   * `BIGINT`. A foreign key between an `INT` and a `BIGINT` column is refused
+   * outright (error 1750), and because that refusal fails the whole CREATE
+   * TABLE, the table never appears — every query naming it then answers
+   * "Invalid object name 'dbo.form_document_templates'". That is exactly what
+   * happened on staging with `test_assignments` and `form_document_templates`.
+   *
+   * The rule is therefore: declare the table with plain columns, then add each
+   * FK in its own batch behind `fkGuard` + `isSameTypeAs`, so a database whose
+   * key types differ gets the TABLE and simply skips the constraint.
+   *
+   * Tables created before this rule existed are exempt (they already exist on
+   * every deployed database, so their guarded CREATE never runs again); the
+   * allow-list below names them so a NEW inline FK cannot slip in unnoticed.
+   */
+  it("declares no inline foreign key on a table created after the rule", () => {
+    const legacy = new Set([
+      "users",
+      "forms",
+      "form_fields",
+      "submissions",
+      "submission_values",
+      "submission_adhoc_fields",
+      "documents",
+      "report_views",
+      "user_form_view_columns",
+      "submission_attachments",
+      "submission_links",
+    ]);
+    const offenders: string[] = [];
+    for (const statement of SQLSERVER_DDL_STATEMENTS) {
+      const match = /CREATE TABLE dbo\.(\w+)\s*\(([\s\S]*?)\n\s*\);/i.exec(statement);
+      if (!match) continue;
+      const [, table, body] = match;
+      if (legacy.has(table)) continue;
+      if (/FOREIGN KEY/i.test(body)) offenders.push(table);
+    }
+    expect(
+      offenders,
+      `these tables declare an inline FK, which fails the whole CREATE TABLE on a ` +
+        `database whose key types differ (error 1750): ${offenders.join(", ")}`
+    ).toEqual([]);
+  });
 });

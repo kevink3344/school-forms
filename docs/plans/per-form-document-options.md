@@ -310,6 +310,36 @@ Add, above the existing **Drive Folder ID** / **Document name** controls:
 
 No backfill of `documents` rows. No downtime.
 
+### 6.1 Deploying to an existing database (staging / production)
+
+**★ A `CREATE TABLE` must not declare its foreign key inline.** Staging's
+database was not created by this ladder and declares its ids as `BIGINT`; a
+foreign key between an `INT` and a `BIGINT` column is refused outright (error
+1750), and that refusal fails the whole `CREATE TABLE`. The table then never
+appears, and every query naming it answers
+`Invalid object name 'dbo.form_document_templates'` — which is exactly what
+happened on staging for both `test_assignments` and `form_document_templates`.
+
+The rule, enforced by a test in `schema-ladder.test.ts`: declare the table with
+plain columns, then add each FK in its own batch behind `fkGuard` +
+`isSameTypeAs`, so a database whose key types differ gets the TABLE and simply
+skips the constraint.
+
+**The Gov form's document configuration is DATA, not code.** Deploying the code
+does not carry `doc_options` or the template variants with it. After the code is
+deployed, copy them with:
+
+```bash
+# from server/ — SOURCE is the DB_* SQL Server, TARGET is TURSO_DB_*
+npx tsx src/db/copy-gov-doc-config.ts --from-code=GOVS            # dry run
+npx tsx src/db/copy-gov-doc-config.ts --from-code=GOVS --confirm  # apply
+```
+
+It copies only the form's `doc_template_id`, `doc_options` and template
+variants — no submissions, no documents. It never creates the target form: if
+the code is absent there, it stops and says so, because creating a form is a
+designer action.
+
 ---
 
 ## 7. Files to create / modify
