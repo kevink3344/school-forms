@@ -329,6 +329,23 @@ function formatShortDate(d: Date): string {
 }
 
 /**
+ * Format `[Date]` as a letter's dateline: `December 11, 2026`.
+ *
+ * ★ Two formats on purpose. `Date:` is a stamp that sits beside other metadata
+ * in the CDM templates, so it keeps the short `M/D/YY h:MMAM` form. A `[Date]`
+ * token is the dateline of a letter ("December 2026" was what the Gov templates
+ * hard-coded), where a timestamp would read as a machine artefact.
+ */
+function formatLongDate(d: Date): string {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "America/New_York",
+  }).format(d);
+}
+
+/**
  * Build the label→value mappings for `replacePlaceholders`. `Date:` is the
  * generation time (not the submission timestamp). `Student Name:` and
  * `School Name:` read the submission's answers; `Course Title:` and
@@ -372,6 +389,9 @@ export function buildLabelMappings(
     toText(studentName ?? null).trim() ||
     [toText(firstName ?? null), toText(lastName ?? null)].filter((s) => s.trim()).join(" ");
   mappings.push({ label: "Dear", value: recipient });
+  // `[Name]` is the bracket form of the same value — the Gov letters read
+  // `Dear [Name],`, where the comma after the token has to survive.
+  mappings.push({ label: "Name", value: recipient });
 
   // Each option fills ITS OWN template label, so a form can ask for "Discipline"
   // instead of "Course Title" (docs/plans/per-form-document-options.md D8).
@@ -390,6 +410,9 @@ export function buildLabelMappings(
     });
   }
 
+  // `Date:` keeps the short stamp the CDM templates use beside other metadata.
+  // The `[Date]` bracket form is handled separately in `replacePlaceholders`,
+  // which renders it as a letter dateline (`December 11, 2026`).
   mappings.push({ label: "Date", value: formatShortDate(new Date()) });
   return mappings;
 }
@@ -400,9 +423,44 @@ function escapeRegExp(value: string): string {
 }
 
 /**
- * Fill the inline `Label:` placeholders. For every paragraph whose text contains
- * a known `label:`, delete the content after the colon and insert the value.
- * Preserves the trailing paragraph newline.
+ * A space-stripped, lowercased copy of `text`, plus a map from each character of
+ * that copy back to its index in the ORIGINAL string.
+ *
+ * Used to match `[StudentName]` against `[Student Name]` (and any casing) while
+ * still replacing the exact original span. Without the index map, a token
+ * written with spaces would be found but the edit would land on the wrong
+ * characters.
+ */
+function stripSpacesWithIndex(text: string): { text: string; indexAt: number[] } {
+  let out = "";
+  const indexAt: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (/\s/.test(ch)) continue;
+    out += ch.toLowerCase();
+    indexAt.push(i);
+  }
+  return { text: out, indexAt };
+}
+
+/**
+ * Fill a copied template's placeholders.
+ *
+ * TWO syntaxes are supported, and templates may mix them:
+ *
+ * 1. **`[Token]` — the standard.** `[Name]`, `[Date]`, and one token per
+ *    configured document option (`[Course Title]`, `[Discipline]`, …). The token
+ *    is replaced IN PLACE, so the text around it survives: `Dear [Name],`
+ *    becomes `Dear Kevin Testing,` with its comma intact. Prefer this for every
+ *    new template; the CDM forms are being migrated to it.
+ *
+ * 2. **`Label:` and a bare `Label ` — the legacy form.** The value goes after
+ *    the colon and everything else on that line is dropped, so a label has to
+ *    sit alone on its line. Kept because the CDM templates still use it and a
+ *    template must not have to be edited before it keeps working.
+ *
+ * A paragraph containing a bracket token is handled by (1) alone — it is never
+ * also label-matched, so `[Name]` cannot be picked up twice.
  */
 export async function replacePlaceholders(
   docId: string,
@@ -411,9 +469,6 @@ export async function replacePlaceholders(
   const docs = google.docs({ version: "v1", auth: getAuth() });
   const doc = await docs.documents.get({ documentId: docId });
 
-  // Collect one edit per matching paragraph. In the template each placeholder
-  // lives on its own line as `Label:` (plus, for some, a trailing space) with
-  // the value to be emitted right after the colon. The label text is preserved.
   const edits: { start: number; end: number; value: string }[] = [];
   for (const el of doc.data.body?.content ?? []) {
     const para = el.paragraph;
@@ -421,6 +476,49 @@ export async function replacePlaceholders(
     const text = (para.elements ?? [])
       .map((e) => e.textRun?.content ?? "")
       .join("");
+
+    // ★ BRACKET TOKENS FIRST: `[Name]`, `[Date]`, … (the Gov letters).
+    //
+    // These are replaced IN PLACE — the token alone is swapped for the value,
+    // so the surrounding text survives: `Dear [Name],` becomes
+    // `Dear Kevin Testing,` with its comma intact. That is why they cannot use
+    // the whole-paragraph rule below, which deletes everything after a label.
+    //
+    // A paragraph may hold more than one token, so this loop does not stop at
+    // the first match (the label loop below deliberately does).
+    //
+    // ★ Matching ignores SPACES and case inside the brackets, so `[StudentName]`
+    // and `[Student Name]` are the same token. Both spellings are in the wild —
+    // the CDM template writes `[StudentName]`, the Gov letters `[Name]` — and a
+    // template author should not have to guess which one the generator wants.
+    // The match is done on a space-stripped copy of the paragraph, with an index
+    // map back to the real characters so the edit lands in the right place.
+    let bracketHit = false;
+    const stripped = stripSpacesWithIndex(text);
+    for (const m of mappings) {
+      const token = `[${m.label}]`;
+      // `[Date]` is a letter's dateline, not the short stamp `Date:` carries
+      // beside other metadata in the CDM templates.
+      const value = m.label.toLowerCase() === "date" ? formatLongDate(new Date()) : m.value;
+      const needle = token.toLowerCase().replace(/\s+/g, "");
+      let from = 0;
+      for (;;) {
+        const at = stripped.text.indexOf(needle, from);
+        if (at === -1) break;
+        // Map the stripped span back to the original character range, so a
+        // token written with spaces is replaced in full.
+        const startOrig = stripped.indexAt[at];
+        const endOrig = stripped.indexAt[at + needle.length - 1] + 1;
+        bracketHit = true;
+        edits.push({
+          start: el.startIndex! + startOrig,
+          end: el.startIndex! + endOrig,
+          value,
+        });
+        from = at + needle.length;
+      }
+    }
+    if (bracketHit) continue; // this paragraph is handled; do not also label-match it
 
     for (const m of mappings) {
       // A placeholder is `Label:` (the CDM templates) OR a bare `Label `

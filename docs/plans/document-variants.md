@@ -27,6 +27,20 @@
 > - The Gov form has **no "Student Name" field** — it asks for First Name and Last
 >   Name separately, so `Dear` fell back to empty. It now uses Student Name when
 >   present, else First + Last (V8).
+>
+> **Updated 2026-12-12 — `[Token]` is now the standard placeholder syntax.**
+> The Gov templates were changed to `[Date]` and `Dear [Name],`, which the
+> generator did not understand. It now supports two syntaxes:
+>
+> | Syntax | Behaviour | Use |
+> | --- | --- | --- |
+> | **`[Name]`, `[Date]`, `[Course Title]`** | Replaced **in place** — text around the token survives, so `Dear [Name],` keeps its comma. Several tokens per paragraph are fine. | **Standard for every new template.** |
+> | `Label:` / bare `Label ` | The value goes after the colon and the rest of the line is dropped. | Legacy; the CDM templates still use it. |
+>
+> `[Date]` renders as a letter dateline (`December 12, 2026`); `Date:` keeps the
+> short `M/D/YY h:MMAM` stamp the CDM templates use beside other metadata. The
+> CDM form can be migrated to brackets at leisure — both keep working, and a
+> template never has to be edited before it generates correctly.
 
 ---
 

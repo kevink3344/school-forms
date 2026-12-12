@@ -16,6 +16,13 @@ describe("buildLabelMappings", () => {
     expect(m.find((x) => x.label === "Dear")?.value).toBe("Jane Doe");
   });
 
+  it("exposes the same recipient as [Name] for the bracket syntax", () => {
+    // The Gov letters read `Dear [Name],`; the token is replaced in place so the
+    // comma after it survives (docs/plans/document-variants.md §2.1).
+    const m = buildLabelMappings({ public_id: "X-1" }, values, { course_title: null, report_status: null });
+    expect(m.find((x) => x.label === "Name")?.value).toBe("Jane Doe");
+  });
+
   it("falls back to First + Last Name when there is no Student Name field", () => {
     // The Gov School form asks for the two halves separately; reading only the
     // combined label left its letters addressed to nobody.
