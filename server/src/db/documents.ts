@@ -3,7 +3,7 @@ import { getDbKind } from "./pool.js";
 import { getDialect } from "./dialect/index.js";
 import { notArchived } from "./dialect/shared.js";
 import { formVisibilityExists, type FormViewer } from "../access/formAccess.js";
-import type { Document, ListDocumentRow } from "./schema.js";
+import type { Document, ListDocumentRow, DocumentEvent, DocumentEventKind } from "./schema.js";
 
 /** Statement builders for the active dialect (see db/dialect/). */
 function dialect() {
@@ -427,5 +427,66 @@ export async function recordDocumentPlacement(
          updated_at = SYSUTCDATETIME()
      WHERE id = @dbId`,
     { dbId, fileName: placement.fileName, folderPath: placement.folderPath }
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Document events (docs/plans/regenerate-reason.md)
+//
+// APPEND-ONLY: there is deliberately no update or delete function here. The trail
+// answers "who changed this document, when, and on what grounds?" — a question a
+// mutable table cannot answer, because the next edit overwrites the evidence.
+// -----------------------------------------------------------------------------
+
+/**
+ * Record what happened to a document row.
+ *
+ * ★ Called BEFORE the generation starts, not after. If the Google call then
+ * fails, the trail still says somebody asked for this and why — which is the case
+ * an auditor most wants to see. The event describes the REQUEST, not its outcome;
+ * the outcome lives on the row itself (`status`, `error`).
+ *
+ * `previousDocumentId` / `previousFileName` are what the row pointed at before
+ * this event — the letter being replaced. Omitted for a first generation.
+ */
+export async function recordDocumentEvent(input: {
+  documentId: number;
+  event: DocumentEventKind;
+  actorId: number | null;
+  reason?: string | null;
+  previousDocumentId?: string | null;
+  previousFileName?: string | null;
+}): Promise<void> {
+  await execute(
+    `INSERT INTO dbo.document_events
+       (document_id, event, actor_id, reason, previous_document_id, previous_file_name)
+     VALUES (@documentId, @event, @actorId, @reason, @previousDocumentId, @previousFileName)`,
+    {
+      documentId: input.documentId,
+      event: input.event,
+      actorId: input.actorId,
+      reason: input.reason?.trim() || null,
+      previousDocumentId: input.previousDocumentId ?? null,
+      previousFileName: input.previousFileName ?? null,
+    }
+  );
+}
+
+/**
+ * A document's history, oldest first.
+ *
+ * `actor_name` is joined so the panel can name the person; a deleted account
+ * leaves the event intact with a NULL name rather than erasing the record.
+ */
+export async function listDocumentEvents(documentId: number): Promise<DocumentEvent[]> {
+  return execute<DocumentEvent>(
+    `SELECT e.id, e.document_id, e.event, e.actor_id, e.reason,
+            e.previous_document_id, e.previous_file_name, e.created_at,
+            u.display_name AS actor_name
+       FROM dbo.document_events e
+       LEFT JOIN dbo.users u ON u.id = e.actor_id
+      WHERE e.document_id = @documentId
+      ORDER BY e.id`,
+    { documentId }
   );
 }

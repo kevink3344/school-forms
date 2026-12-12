@@ -16,6 +16,7 @@ import { PageHead } from "../../components/layout";
 import { PdfViewer } from "../../components/PdfViewer";
 import { PrintAllSheet } from "../../components/PrintAllSheet";
 import { CopyPathButton } from "../../components/CopyPathButton";
+import { RegenerateReasonDrawer } from "../../components/RegenerateReasonDrawer";
 import { useAuth } from "../../context/AuthContext";
 
 // Document status → badge color (Pending / Completed / Failed).
@@ -256,12 +257,18 @@ export default function StaffDocuments() {
   // Regenerate a document from the submission's CURRENT values. The backend
   // creates a fresh Pending row synchronously and returns the newest document
   // for the submission, so we refresh both the list and the open panel.
-  const handleRegenerate = async () => {
+  //
+  // ★ The REASON is collected first (docs/plans/regenerate-reason.md). This page
+  // has its own Regenerate button, so it needs the same gate as the submission
+  // card — one rule, one drawer, rather than two paths that could drift.
+  const [reasonFor, setReasonFor] = useState<DocumentRow | null>(null);
+
+  const handleRegenerate = async (reason: string) => {
     if (!selected) return;
     setRegenerating(true);
     setPanelError("");
     try {
-      const refreshed = await api.regenerateDocument(selected.id);
+      const refreshed = await api.regenerateDocument(selected.id, reason);
       // Refresh the list to include the new row.
       load();
       setSelected((prev) => (prev ? refreshed : null));
@@ -675,7 +682,7 @@ export default function StaffDocuments() {
               </button>
               <button
                 className="primary-button"
-                onClick={handleRegenerate}
+                onClick={() => setReasonFor(selected)}
                 disabled={regenerating || selected.status === "Pending"}
               >
                 {regenerating ? "Regenerating..." : "Regenerate"}
@@ -683,6 +690,16 @@ export default function StaffDocuments() {
             </div>
           </div>
         </div>
+      )}
+      {reasonFor && (
+        <RegenerateReasonDrawer
+          doc={reasonFor}
+          onCancel={() => setReasonFor(null)}
+          onConfirm={(reason) => {
+            setReasonFor(null);
+            void handleRegenerate(reason);
+          }}
+        />
       )}
       {/* Print All — the Completed tab's documents on one printable sheet. */}
       {printOpen && (

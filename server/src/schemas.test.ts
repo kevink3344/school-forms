@@ -6,6 +6,7 @@ import {
   createWebhookSubmissionSchema,
   decideAccessSchema,
   docOptionsSchema,
+  regenerateDocumentSchema,
   grantAccessSchema,
   promoteAdhocFieldSchema,
   removeAccessSchema,
@@ -577,5 +578,35 @@ describe("docOptionsSchema", () => {
   it("refuses the wrong key order or a missing option", () => {
     expect(docOptionsSchema.safeParse([select, text]).success).toBe(false);
     expect(docOptionsSchema.safeParse([text]).success).toBe(false);
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Regenerate reason (docs/plans/regenerate-reason.md R2/R7)
+// -----------------------------------------------------------------------------
+describe("regenerateDocumentSchema", () => {
+  it("accepts a real reason", () => {
+    expect(regenerateDocumentSchema.safeParse({ reason: "Student appealed and won" }).success).toBe(
+      true
+    );
+  });
+
+  it("refuses a missing, blank or too-short reason", () => {
+    for (const body of [{}, { reason: "" }, { reason: "   " }, { reason: "x" }, { reason: "nope" }]) {
+      expect(regenerateDocumentSchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    }
+  });
+
+  it("accepts the shortest reason the rule allows", () => {
+    expect(regenerateDocumentSchema.safeParse({ reason: "appeal" }).success).toBe(true);
+  });
+
+  it("trims before measuring, so padding cannot pass", () => {
+    expect(regenerateDocumentSchema.safeParse({ reason: "   ok   " }).success).toBe(false);
+    expect(regenerateDocumentSchema.parse({ reason: "  appealed  " }).reason).toBe("appealed");
+  });
+
+  it("refuses a reason longer than the column", () => {
+    expect(regenerateDocumentSchema.safeParse({ reason: "x".repeat(501) }).success).toBe(false);
   });
 });

@@ -7,6 +7,7 @@ import type {
   AccessRequestRow,
   AvailableForm,
   DocOption,
+  DocumentEvent,
   DocumentRow,
   ExportPreview,
   FieldType,
@@ -1631,11 +1632,20 @@ export const api = {
 
   // Force a brand-new document from the row's CURRENT inputs, even if it is
   // already Completed. ADMIN ONLY — the explicit override (§16.2 R11).
-  async regenerateDocument(id: number): Promise<DocumentRow> {
+  // ★ `reason` is required (docs/plans/regenerate-reason.md). Regenerating
+  // replaces a letter a family may already hold, so the server refuses the call
+  // without one and records it with the caller's name.
+  async regenerateDocument(id: number, reason: string): Promise<DocumentRow> {
     return request<DocumentRow>(`/api/documents/${id}/regenerate`, {
       method: "POST",
       auth: true,
+      body: { reason },
     });
+  },
+
+  /** A document row's history: who did what, when, and why. */
+  async listDocumentEvents(id: number): Promise<DocumentEvent[]> {
+    return request<DocumentEvent[]>(`/api/documents/${id}/events`, { auth: true });
   },
 
   /**

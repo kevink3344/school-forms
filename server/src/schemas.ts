@@ -605,6 +605,20 @@ export const createDocumentSchema = z.object({
 // a row never moves between submissions.
 export const updateDocumentSchema = createDocumentSchema.omit({ submission_id: true });
 
+// Regenerating replaces a letter a family may already hold, so the caller must
+// say WHY (docs/plans/regenerate-reason.md R2/R7). The minimum is short but not
+// trivial: long enough that "x" is refused, short enough not to be a burden.
+//
+// ★ Enforced here and in the route, never only in the drawer. A prompt the client
+// can skip is a prompt that gets skipped, and the reason is the whole point.
+export const regenerateDocumentSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Please give a reason of at least 5 characters")
+    .max(500, "The reason must be 500 characters or fewer"),
+});
+
 // -----------------------------------------------------------------------------
 // Test Assigned (docs/plans/test-assigned.md §5)
 // -----------------------------------------------------------------------------

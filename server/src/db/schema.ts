@@ -597,6 +597,31 @@ export interface AdhocField {
 export const DOCUMENT_STATUS = ["Pending", "Completed", "Failed"] as const;
 export type DocumentStatus = (typeof DOCUMENT_STATUS)[number];
 
+// -----------------------------------------------------------------------------
+// Document events (docs/plans/regenerate-reason.md)
+//
+// An append-only trail of what happened to a document row. `regenerated` is the
+// one that carries a `reason`: replacing a letter a family already holds is a
+// consequential act, and "who did this and why" has to survive the change.
+// -----------------------------------------------------------------------------
+export const DOCUMENT_EVENTS = ["generated", "regenerated", "retried", "removed"] as const;
+export type DocumentEventKind = (typeof DOCUMENT_EVENTS)[number];
+
+export interface DocumentEvent {
+  id: number;
+  document_id: number;
+  event: DocumentEventKind;
+  /** NULL for a system-initiated event (a bulk run). */
+  actor_id: number | null;
+  actor_name: string | null;
+  /** Required for `regenerated`; NULL for every other event. */
+  reason: string | null;
+  /** What the row pointed at BEFORE this event — the file it replaced. */
+  previous_document_id: string | null;
+  previous_file_name: string | null;
+  created_at: Date;
+}
+
 // The values staff pick in the Generate Document panel's Status column. They are
 // written into the template's `Phase 1 Result:` label, so the wording is the
 // district's, not the app's — no CHECK constraint on the column, validation lives
@@ -2510,6 +2535,47 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
        FOREIGN KEY (form_id) REFERENCES dbo.forms(id) ON DELETE CASCADE;`,
   `${indexGuard("IX_form_doc_templates_form", "form_document_templates", ["form_id", "sort_order"])}
      CREATE INDEX IX_form_doc_templates_form ON dbo.form_document_templates(form_id, sort_order);`,
+
+  // ---------------------------------------------------------------------
+  // Document events (docs/plans/regenerate-reason.md)
+  //
+  // Regenerating a document replaces a letter a family may already hold, so the
+  // system records WHO did it and WHY. Append-only, like `form_access_events`:
+  // no UPDATE and no DELETE anywhere in the code.
+  //
+  // ★ A table rather than a column on `documents`. A column would hold only the
+  // LAST reason and be overwritten by the next regenerate; the question being
+  // asked is historical, and history needs rows.
+  //
+  // ★ `previous_document_id` / `previous_file_name` record what was REPLACED, at
+  // the moment of the act. Without them the trail says "regenerated" but cannot
+  // say what it replaced — which is the first thing anyone asks afterwards.
+  //
+  // ★ `actor_id` is NULLABLE for a system-initiated event (a bulk run), matching
+  // the same rule on `form_access_events`.
+  //
+  // The FK is added in its own guarded batch below, never inline: staging's ids
+  // are BIGINT and an inline INT→BIGINT FK fails the whole CREATE TABLE.
+  // ---------------------------------------------------------------------
+  `IF OBJECT_ID('dbo.document_events', 'U') IS NULL
+   CREATE TABLE dbo.document_events (
+     id                   INT IDENTITY(1,1) PRIMARY KEY,
+     document_id          INT           NOT NULL,
+     event                NVARCHAR(20)  NOT NULL
+         CONSTRAINT CK_document_events_event
+         CHECK (event IN ('generated','regenerated','retried','removed')),
+     actor_id             INT           NULL,
+     reason               NVARCHAR(500) NULL,
+     previous_document_id NVARCHAR(255) NULL,
+     previous_file_name   NVARCHAR(300) NULL,
+     created_at           DATETIME2     NOT NULL CONSTRAINT DF_document_events_created DEFAULT SYSUTCDATETIME()
+   );`,
+  `${fkGuard("document_events", "document_id", "documents")}
+     AND ${isSameTypeAs("document_events", "document_id", "documents", "id")}
+     ALTER TABLE dbo.document_events ADD CONSTRAINT FK_document_events_document
+       FOREIGN KEY (document_id) REFERENCES dbo.documents(id) ON DELETE CASCADE;`,
+  `${indexGuard("IX_document_events_document", "document_events", ["document_id", "id"])}
+     CREATE INDEX IX_document_events_document ON dbo.document_events(document_id, id);`,
 ];
 
 // A saved report configuration. `filters`/`columns` are JSON strings in the DB

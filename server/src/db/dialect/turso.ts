@@ -340,6 +340,22 @@ const TURSO_DDL: string[] = [
    )`,
   `CREATE INDEX IF NOT EXISTS IX_form_doc_templates_form ON form_document_templates(form_id, sort_order)`,
 
+  // --- document_events -------------------------------------------------------
+  // docs/plans/regenerate-reason.md. Append-only: who regenerated a document and
+  // why, plus what the row pointed at before. The CHECK mirrors the SQL Server
+  // constraint; SQLite supports CHECK in CREATE TABLE (it is ALTER that cannot).
+  `CREATE TABLE IF NOT EXISTS document_events (
+     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+     document_id          INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+     event                TEXT NOT NULL CHECK (event IN ('generated','regenerated','retried','removed')),
+     actor_id             INTEGER REFERENCES users(id) ON DELETE SET NULL,
+     reason               TEXT,
+     previous_document_id TEXT,
+     previous_file_name   TEXT,
+     created_at           TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+   )`,
+  `CREATE INDEX IF NOT EXISTS IX_document_events_document ON document_events(document_id, id)`,
+
   // --- report_views ----------------------------------------------------------
   `CREATE TABLE IF NOT EXISTS report_views (
      id              INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertCircle, FileText, Folder, Lock, Pencil, Plus } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { DocumentEditDrawer } from "./DocumentEditDrawer";
+import { RegenerateReasonDrawer } from "./RegenerateReasonDrawer";
 import { CopyPathButton } from "./CopyPathButton";
 import {
   documentIsUsed,
@@ -108,6 +109,10 @@ export function GenerateDocumentsCard({
   const [rowError, setRowError] = useState<Record<number, string>>({});
   // The row open in the edit drawer, if any.
   const [editing, setEditing] = useState<DocumentRow | null>(null);
+  // The row whose Regenerate reason drawer is open, if any. Regenerating is not
+  // a one-click act: it replaces a letter a family may already hold, so the
+  // reason is collected first (docs/plans/regenerate-reason.md).
+  const [regenerating, setRegenerating] = useState<DocumentRow | null>(null);
 
   const canGenerate = capabilities.includes("generate");
   const canOverwrite = capabilities.includes("overwrite");
@@ -368,18 +373,32 @@ export function GenerateDocumentsCard({
                           )}
 
                           {/* The Overwrite capability (R11): the only way to
-                              generate a row that has already been used up. */}
+                              generate a row that has already been used up.
+
+                              ★ Regenerate opens the REASON drawer instead of
+                              calling the API (docs/plans/regenerate-reason.md).
+                              Replacing a letter a family may already hold is a
+                              consequential act, so it is not one click: the
+                              drawer is the confirmation, and the server refuses
+                              the call without a reason. Retry is different — a
+                              Failed row produced nothing — and stays one click. */}
                           {canOverwrite && used && (
                             <button
                               type="button"
                               className="badge-button"
-                              aria-label={`Regenerate document for ${doc.course_title || "this row"}`}
+                              aria-label={
+                                doc.status === "Failed"
+                                  ? `Retry document for ${doc.course_title || "this row"}`
+                                  : `Regenerate document for ${doc.course_title || "this row"}`
+                              }
                               onClick={() =>
-                                void runRowAction(
-                                  doc.id,
-                                  () => api.regenerateDocument(doc.id),
-                                  "Could not regenerate this document"
-                                )
+                                doc.status === "Failed"
+                                  ? void runRowAction(
+                                      doc.id,
+                                      () => api.retryDocument(doc.id),
+                                      "Could not retry this document"
+                                    )
+                                  : setRegenerating(doc)
                               }
                             >
                               {doc.status === "Failed" ? "Retry" : "Regenerate"}
@@ -536,6 +555,24 @@ export function GenerateDocumentsCard({
           options={options}
           onClose={() => setEditing(null)}
           onChanged={onChanged}
+        />
+      )}
+
+      {regenerating && (
+        <RegenerateReasonDrawer
+          doc={regenerating}
+          onCancel={() => setRegenerating(null)}
+          onConfirm={(reason) => {
+            const target = regenerating;
+            setRegenerating(null);
+            // The row's own spinner takes over from here (isWorking), so the
+            // drawer closing is not the end of the feedback.
+            void runRowAction(
+              target.id,
+              () => api.regenerateDocument(target.id, reason),
+              "Could not regenerate this document"
+            );
+          }}
         />
       )}
     </div>

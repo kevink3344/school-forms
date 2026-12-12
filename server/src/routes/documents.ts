@@ -8,11 +8,13 @@ import {
   updateDocumentInputs,
   deleteDocumentRow,
   deleteDocumentRowForced,
+  recordDocumentEvent,
+  listDocumentEvents,
 } from "../db/documents.js";
 import { generateDocument, regenerateDocument, getDocumentPdf } from "../google/docs.js";
 import { trashDriveFile } from "../google/drive-upload.js";
 import { getSetting, getSubmissionById, getForm } from "../db/queries.js";
-import { createDocumentSchema, updateDocumentSchema } from "../schemas.js";
+import { createDocumentSchema, updateDocumentSchema, regenerateDocumentSchema } from "../schemas.js";
 import { canGenerateDocument, resolveDocOptions } from "../db/schema.js";
 import {
   documentsEnabledFor,
@@ -394,6 +396,16 @@ documentsRouter.post("/:id/retry", requireAuth, requireRoles("staff", "cdm_conta
       return;
     }
 
+    // No reason required (docs/plans/regenerate-reason.md R3): a Failed row never
+    // produced a letter a family holds, so this is an ordinary retry. It is still
+    // recorded, so the history is complete rather than a list of only the
+    // interesting events.
+    await recordDocumentEvent({
+      documentId: dbId,
+      event: "retried",
+      actorId: req.user!.id,
+    });
+
     // Fire-and-forget; don't block the 200.
     void generateDocument(dbId).catch(() => undefined);
 
@@ -413,6 +425,12 @@ documentsRouter.post("/:id/retry", requireAuth, requireRoles("staff", "cdm_conta
 //
 // ★ ADMIN ONLY: this is the explicit override for a row staff have already
 // generated (R11). Ownership scoped like the list.
+//
+// ★ A REASON IS REQUIRED (docs/plans/regenerate-reason.md). Regenerating replaces
+// a letter a family may already hold — a student appealed and won, a name was
+// corrected — so the request carries why, and the reason is recorded BEFORE the
+// generation starts. If the Google call then fails, the trail still says somebody
+// asked for this and on what grounds, which is the case worth knowing about.
 // -----------------------------------------------------------------------------
 documentsRouter.post("/:id/regenerate", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, requireDocumentCapability("overwrite", "Your role cannot overwrite a generated document"), async (req, res, next) => {
   try {
@@ -422,14 +440,57 @@ documentsRouter.post("/:id/regenerate", requireAuth, requireRoles("staff", "cdm_
       return;
     }
 
+    const parsed = regenerateDocumentSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: "Validation failed", details: parsed.error.flatten() });
+      return;
+    }
+
     const doc = await getDocumentById(dbId, documentScope(req.user!));
     if (!doc) {
       res.status(404).json({ error: "Document not found" });
       return;
     }
 
+    // Recorded BEFORE the work starts, and capturing what is being replaced —
+    // after the regenerate those fields already point at the new file.
+    await recordDocumentEvent({
+      documentId: dbId,
+      event: "regenerated",
+      actorId: req.user!.id,
+      reason: parsed.data.reason,
+      previousDocumentId: doc.document_id,
+      previousFileName: doc.file_name,
+    });
+
     const refreshed = await regenerateDocument(dbId);
     res.json(refreshed ?? doc);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// STAFF: GET /api/documents/:id/events — the row's history.
+//
+// Everyone who can open the document can read it (docs/plans/regenerate-reason.md
+// §6 Q1): the reason is internal correspondence about a decision, and the people
+// who need it are the ones looking at the letter. Scoped exactly like the
+// document itself, so a row you cannot open is a history you cannot read.
+// -----------------------------------------------------------------------------
+documentsRouter.get("/:id/events", requireAuth, requireRoles("staff", "cdm_contact", "admin"), documentsEnabled, async (req, res, next) => {
+  try {
+    const dbId = Number(req.params.id);
+    if (!Number.isInteger(dbId) || dbId <= 0) {
+      res.status(400).json({ error: "Invalid document id" });
+      return;
+    }
+    const doc = await getDocumentById(dbId, documentScope(req.user!));
+    if (!doc) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    res.json(await listDocumentEvents(dbId));
   } catch (err) {
     next(err);
   }

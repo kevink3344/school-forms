@@ -512,6 +512,17 @@ p { margin: 0; }
   color: var(--danger, #b93040); font-weight: 600;
 }
 
+/* Document history inside the edit drawer (docs/plans/regenerate-reason.md R6).
+   A quiet list under the fields: it is reference material, not a control. */
+.doc-history { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
+.doc-history-title { margin: 0 0 8px; font-size: 0.8125rem; font-weight: 700; color: var(--text); }
+.doc-history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.doc-history-item { font-size: 0.8125rem; line-height: 1.45; }
+.doc-history-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.doc-history-head strong { color: var(--text); }
+.doc-history-reason { margin: 2px 0 0; color: var(--text); }
+.doc-history-previous { margin: 2px 0 0; font-size: 0.75rem; color: var(--text-muted); word-break: break-all; }
+
 /* The "this row has already produced a document" notice in the Document drawer.
    Body size and --text, not the 12px --text-muted of `.muted-note`: it is a
    sentence explaining why the fields below are locked, so it has to be read

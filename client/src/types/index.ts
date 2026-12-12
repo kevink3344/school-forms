@@ -587,6 +587,24 @@ export interface FormDocumentTemplate {
   sort_order: number;
 }
 
+// -----------------------------------------------------------------------------
+// Document events (docs/plans/regenerate-reason.md)
+// -----------------------------------------------------------------------------
+export type DocumentEventKind = "generated" | "regenerated" | "retried" | "removed";
+
+export interface DocumentEvent {
+  id: number;
+  document_id: number;
+  event: DocumentEventKind;
+  actor_id: number | null;
+  actor_name: string | null;
+  /** Present on `regenerated`; the reason the caller gave. */
+  reason: string | null;
+  previous_document_id: string | null;
+  previous_file_name: string | null;
+  created_at: string;
+}
+
 // A generated Google Doc record for a submission. One row = one pending document
 // created from the Generate Document panel (docs/plans/google-doc.md §16).
 export interface Document {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { X, Trash2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useBodyScrollLock } from "../lib/useBodyScrollLock";
+import { DocumentHistory } from "./DocumentHistory";
 import { documentIsUsed, type DocumentRow, type ReportStatus, type DocOption } from "../types";
 import type { DocumentCapability } from "../lib/settings";
 
@@ -212,6 +213,11 @@ export function DocumentEditDrawer({ doc, capabilities, onClose, onChanged, opti
               {error}
             </div>
           )}
+
+          {/* The row's history (docs/plans/regenerate-reason.md R6). A reason
+              nobody can read again is a formality, not an audit trail — so the
+              trail is shown where the document is managed, and only there. */}
+          {generated && <DocumentHistory documentRowId={doc.id} />}
         </div>
 
         <div className="drawer-foot">
