@@ -247,6 +247,22 @@ export const sqlserverDialect: Dialect = {
     );
   },
 
+  submissionSchoolAnswerSubquery() {
+    // The RAW School answer — the parent's spelling, not the resolved name.
+    // See the interface note: the reconcile sweep records this as the declared
+    // name and resolves it through the same lookup intake uses.
+    return (
+      `(SELECT TOP 1 sv.value\n` +
+      `       FROM dbo.submission_values sv\n` +
+      `       JOIN dbo.form_fields ff ON ff.id = sv.field_id\n` +
+      `      WHERE sv.submission_id = s.id\n` +
+      `        AND ${schoolFieldPredicate()}\n` +
+      `        AND sv.value IS NOT NULL\n` +
+      `        AND LTRIM(RTRIM(sv.value)) <> ''\n` +
+      `      ORDER BY ff.sort_order)`
+    );
+  },
+
   answerOptionRows(column) {
     // The SQL Server half of the "Course Choice #1" dropdown's option list.
     //

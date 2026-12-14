@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Ban, Link2, Trash2, X } from "lucide-react";
+import { Ban, Link2, RefreshCw, Trash2, X } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import type { School, SchoolAlias, UnmatchedSchoolName } from "../../types";
 
@@ -38,6 +38,7 @@ export default function SchoolNameMatchingPanel() {
   const [schoolId, setSchoolId] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [drawerError, setDrawerError] = useState("");
+  const [reconciling, setReconciling] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -120,6 +121,28 @@ export default function SchoolNameMatchingPanel() {
     }
   };
 
+  // Re-derive school_id for rows whose School answer now resolves to a different
+  // school than the one stored (e.g. a submission filed before its school existed
+  // or before the alias was recorded). Idempotent.
+  const reconcile = async () => {
+    setReconciling(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await api.reconcileSchoolAssignments();
+      setMessage(
+        res.updated === 0
+          ? `School assignments are up to date (${res.scanned} checked).`
+          : `Re-filed ${res.updated} submission${res.updated === 1 ? "" : "s"} to the school their answer names${res.unresolved > 0 ? ` (${res.unresolved} still unresolved)` : ""}.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not re-check school assignments");
+    } finally {
+      setReconciling(false);
+    }
+  };
+
   const removeAlias = async (a: SchoolAlias) => {
     setError("");
     setMessage("");
@@ -159,13 +182,28 @@ export default function SchoolNameMatchingPanel() {
           borderBottom: "1px solid var(--border)",
           fontSize: "0.75rem",
           color: "var(--text-muted)",
+          display: "flex",
+          alignItems: "center",
+          gap: 12,
         }}
       >
-        {loading
-          ? "Loading…"
-          : unmatched.length === 0
-            ? "Every school a form has submitted matches a school in the list."
-            : `${unmatched.length} submitted spelling${unmatched.length === 1 ? "" : "s"} don't match a school · ${totalAffected} submission${totalAffected === 1 ? "" : "s"} affected`}
+        <span style={{ flex: 1 }}>
+          {loading
+            ? "Loading…"
+            : unmatched.length === 0
+              ? "Every school a form has submitted matches a school in the list."
+              : `${unmatched.length} submitted spelling${unmatched.length === 1 ? "" : "s"} don't match a school · ${totalAffected} submission${totalAffected === 1 ? "" : "s"} affected`}
+        </span>
+        <button
+          type="button"
+          className="badge-button"
+          onClick={() => void reconcile()}
+          disabled={reconciling}
+          title="Re-check every submission's school against its School answer and the matches below"
+        >
+          <RefreshCw size={12} />
+          <span>{reconciling ? "Re-checking…" : "Re-check school assignments"}</span>
+        </button>
       </div>
 
       <table className="grid">

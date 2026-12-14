@@ -538,6 +538,19 @@ export const api = {
     });
   },
 
+  // Re-derive `school_id` for every active submission whose School answer now
+  // resolves to a school different from the one stored. The repair for rows
+  // whose school was computed before the school existed or before an alias was
+  // recorded. Idempotent.
+  async reconcileSchoolAssignments(): Promise<{
+    scanned: number;
+    updated: number;
+    unresolved: number;
+    changes: { public_id: string; from: number | null; to: number; to_name: string; declared: string }[];
+  }> {
+    return request("/api/schools/reconcile", { method: "POST", auth: true });
+  },
+
   // -------------------------------------------------------------------------
   // Users (admin Settings → Users panel)
   // -------------------------------------------------------------------------

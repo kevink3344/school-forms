@@ -1,6 +1,6 @@
 import { getClient, getDbKind } from "./pool.js";
 import { getDialect } from "./dialect/index.js";
-import { SCHOOL_FIELD_LABELS, notArchived, archivedOnly } from "./dialect/shared.js";
+import { SCHOOL_FIELD_LABELS, schoolFieldPredicate, notArchived, archivedOnly } from "./dialect/shared.js";
 import { planSubmissionFields, normalizeItemId, adhocRowsMatchingLabel, type IncomingAnswer } from "../webhook/field-mapping.js";
 import { formatSubmissionPublicId, fieldAccessRoles, canSeeField, canUseAttachments, schoolYearForDate, messageAudienceRoles, COLLECTION_FIELD_TYPES, normalizeSchoolKey, resolveDocOptions } from "./schema.js";
 import type { FormVisibility, SchoolAlias } from "./schema.js";
@@ -566,6 +566,17 @@ export async function listUnmatchedSchoolNames(): Promise<UnmatchedSchoolName[]>
 // makes it idempotent and safe against a row changed between read and write, and
 // the returned-row count is the affected figure (libSQL reports 0 affected rows
 // for an UPDATE ... RETURNING). Archived rows are skipped deliberately.
+//
+// ★ Two shapes of row carry the spelling, and both must move:
+//   1. `declared_school_name` = the spelling (rows written after the column
+//      existed, and the rows the worklist counts).
+//   2. `declared_school_name IS NULL` but the submission's School ANSWER is the
+//      spelling — rows written before the column existed, or whose declared
+//      name was never recorded (CDM2-00324, which sat on the form's fallback
+//      school while its answer named a real one). Without this arm a Match
+//      reported "0 re-filed" for exactly the rows an admin was trying to fix.
+// The second arm also fills in the missing declared name so the row joins the
+// worklist's ledger and a later re-match finds it by name.
 export async function relocateSubmissionsByDeclaredName(
   declaredName: string,
   schoolId: number
@@ -575,16 +586,132 @@ export async function relocateSubmissionsByDeclaredName(
   const rows = await execute<{ id: number }>(
     dialect().updateReturning({
       table: "submissions",
-      set: "school_id = @schoolId, updated_at = SYSUTCDATETIME()",
+      set:
+        "school_id = @schoolId, " +
+        "declared_school_name = COALESCE(declared_school_name, @declaredName), " +
+        "updated_at = SYSUTCDATETIME()",
       where:
+        "(" +
         "LOWER(LTRIM(RTRIM(declared_school_name))) = @key " +
+        "OR (declared_school_name IS NULL AND EXISTS (" +
+        "SELECT 1 FROM dbo.submission_values sv " +
+        "JOIN dbo.form_fields ff ON ff.id = sv.field_id " +
+        "WHERE sv.submission_id = dbo.submissions.id " +
+        "AND LOWER(LTRIM(RTRIM(sv.value))) = @key " +
+        "AND " + schoolFieldPredicate() +
+        "))" +
+        ") " +
         "AND (school_id IS NULL OR school_id <> @schoolId) " +
         `AND ${notArchived("submissions")}`,
       returning: ["id"],
     }),
-    { schoolId, key }
+    { schoolId, key, declaredName: declaredName.trim() }
   );
   return rows.length;
+}
+
+// Re-derive `school_id` for every ACTIVE submission whose School answer now
+// resolves to a school different from the one stored. This is the repair for
+// rows whose `school_id` was computed at intake before the school existed or
+// before an alias was recorded (CDM2-00324: answer "Herbert Akins Middle
+// School", stored school 1 "Sample School", declared name NULL).
+//
+// It is the in-app equivalent of `npm run backfill:school-id`, with two
+// differences that make it safe to run from Settings:
+//   - it resolves through the SAME lookup intake uses (`findSchoolIdByName`,
+//     which consults the alias cache) — never a second, weaker matcher;
+//   - it only touches rows the answer actually resolves for; an answer that
+//     matches nothing ("Option 23", "") is left alone.
+// It also fills `declared_school_name` where that is NULL, so a repaired row
+// appears in the School Name Matching ledger and a later re-match finds it by
+// name.
+//
+// Idempotent: a second run reports 0 changes.
+export async function reconcileSubmissionSchools(): Promise<{
+  scanned: number;
+  updated: number;
+  unresolved: number;
+  changes: { public_id: string; from: number | null; to: number; to_name: string; declared: string }[];
+}> {
+  // Every active submission that carries a School answer at all. The RAW answer
+  // is read (not `submissionSchoolNameSubquery`, which returns the RESOLVED
+  // name): the sweep must backfill `declared_school_name` with the parent's
+  // spelling — the key the alias ledger and worklist are built on — and resolve
+  // it through the same lookup intake uses. Both engines agree on which field
+  // counts and how it is trimmed via the shared `schoolFieldPredicate`.
+  const rows = await execute<{
+    id: number;
+    public_id: string;
+    school_id: number | null;
+    declared: string | null;
+  }>(
+    `SELECT t.id, t.public_id, t.school_id, t.declared
+       FROM (
+         SELECT s.id, s.public_id, s.school_id,
+                ${dialect().submissionSchoolAnswerSubquery()} AS declared
+           FROM dbo.submissions s
+          WHERE ${notArchived("s")}
+       ) t
+      WHERE t.declared IS NOT NULL
+        AND LTRIM(RTRIM(t.declared)) <> ''`
+  );
+
+  // The school names, loaded once. Lowest id wins a duplicate name — the same
+  // tie-break the display subquery and the resolver apply.
+  const schoolRows = await execute<{ id: number; name: string }>(
+    "SELECT id, name FROM dbo.schools ORDER BY id"
+  );
+  const byName = new Map<string, { id: number; name: string }>();
+  for (const s of schoolRows) {
+    const key = normalizeSchoolKey(String(s.name ?? ""));
+    if (!key) continue;
+    if (!byName.has(key)) byName.set(key, { id: Number(s.id), name: String(s.name) });
+  }
+
+  let updated = 0;
+  let unresolved = 0;
+  const changes: { public_id: string; from: number | null; to: number; to_name: string; declared: string }[] = [];
+
+  for (const r of rows) {
+    const declared = String(r.declared ?? "").trim();
+    const key = normalizeSchoolKey(declared);
+    if (!key) continue;
+    // Exact name first, then the admin-confirmed alias — the same order and the
+    // same source `findSchoolIdByName` uses.
+    let match = byName.get(key);
+    if (!match) {
+      const aliasedId = await findAliasedSchoolId(declared);
+      if (aliasedId !== null) {
+        const hit = schoolRows.find((s) => Number(s.id) === aliasedId);
+        if (hit) match = { id: Number(hit.id), name: String(hit.name) };
+      }
+    }
+    if (!match) {
+      unresolved += 1;
+      continue;
+    }
+    const current = r.school_id === null || r.school_id === undefined ? null : Number(r.school_id);
+    if (current === match.id) continue;
+
+    await execute(
+      `UPDATE dbo.submissions
+          SET school_id = @schoolId,
+              declared_school_name = COALESCE(declared_school_name, @declaredName),
+              updated_at = SYSUTCDATETIME()
+        WHERE id = @id AND (school_id IS NULL OR school_id <> @schoolId)`,
+      { id: Number(r.id), schoolId: match.id, declaredName: declared }
+    );
+    updated += 1;
+    changes.push({
+      public_id: r.public_id,
+      from: current,
+      to: match.id,
+      to_name: match.name,
+      declared,
+    });
+  }
+
+  return { scanned: rows.length, updated, unresolved, changes };
 }
 
 // The alias (if any) that covers a declared school spelling, for the detail

@@ -10,6 +10,7 @@ import {
   listSchools,
   listSchoolsPage,
   listUnmatchedSchoolNames,
+  reconcileSubmissionSchools,
   relocateSubmissionsByDeclaredName,
   setSchoolAlias,
   updateSchool,
@@ -328,6 +329,21 @@ schoolsRouter.post("/import", requireAuth, requireRoles("admin"), async (_req, r
       imported++;
     }
     res.json({ total: imported });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin: re-derive `school_id` for every active submission whose School answer
+// now resolves to a school different from the one stored. The repair for rows
+// whose school was computed before the school existed or before an alias was
+// recorded (CDM2-00324). Idempotent — a second call reports 0 updated.
+//
+// Registered OUTSIDE the alias section on purpose: the School Name Matching
+// panel's guard test counts the four alias routes, and this is not one of them.
+schoolsRouter.post("/reconcile", requireAuth, requireRoles("admin"), async (_req, res, next) => {
+  try {
+    res.json(await reconcileSubmissionSchools());
   } catch (err) {
     next(err);
   }

@@ -973,6 +973,22 @@ export const tursoDialect: Dialect = {
     );
   },
 
+  submissionSchoolAnswerSubquery() {
+    // The RAW School answer — the parent's spelling, not the resolved name.
+    // Same predicate as the SQL Server variant; the limit moves to the tail.
+    return (
+      `(SELECT sv.value\n` +
+      `       FROM submission_values sv\n` +
+      `       JOIN form_fields ff ON ff.id = sv.field_id\n` +
+      `      WHERE sv.submission_id = s.id\n` +
+      `        AND ${schoolFieldPredicate()}\n` +
+      `        AND sv.value IS NOT NULL\n` +
+      `        AND LTRIM(RTRIM(sv.value)) <> ''\n` +
+      `      ORDER BY ff.sort_order\n` +
+      `      LIMIT 1)`
+    );
+  },
+
   answerOptionRows(column) {
     // The libSQL half of the "Course Choice #1" dropdown's option list.
     //

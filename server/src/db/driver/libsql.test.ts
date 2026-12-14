@@ -593,6 +593,43 @@ describe("dialect submissionSchoolNameSubquery", () => {
   });
 });
 
+// The sibling subquery: the RAW School answer (the parent's spelling, not the
+// resolved name). The reconcile sweep records it as the declared name.
+describe("dialect submissionSchoolAnswerSubquery", () => {
+  it("limits at the head on SQL Server and at the tail on Turso", () => {
+    const sg = sqlserverDialect.submissionSchoolAnswerSubquery();
+    const lite = tursoDialect.submissionSchoolAnswerSubquery();
+    expect(sg).toMatch(/SELECT TOP 1 sv\.value/);
+    expect(sg).not.toMatch(/\bLIMIT\b/);
+    expect(lite).toMatch(/LIMIT 1\)/);
+    expect(lite).not.toMatch(/\bTOP\b/);
+  });
+
+  it("returns the raw value, not the resolved name", () => {
+    for (const dialect of [sqlserverDialect, tursoDialect]) {
+      const sql = dialect.submissionSchoolAnswerSubquery();
+      expect(sql).toMatch(/SELECT (?:TOP 1 )?sv\.value/);
+      expect(sql).not.toMatch(/COALESCE/);
+      expect(sql).not.toMatch(/school_name_aliases/);
+    }
+  });
+
+  it("shares the school-field predicate with the name subquery", () => {
+    for (const dialect of [sqlserverDialect, tursoDialect]) {
+      expect(dialect.submissionSchoolAnswerSubquery()).toContain(
+        "LOWER(LTRIM(RTRIM(ff.label))) IN ("
+      );
+      expect(dialect.submissionSchoolAnswerSubquery()).toMatch(/LTRIM\(RTRIM\(sv\.value\)\) <> ''/);
+    }
+  });
+
+  it("keeps a no-op translation for the Turso variant and no TOP on SQL Server's", () => {
+    const lite = tursoDialect.submissionSchoolAnswerSubquery();
+    expect(toLibsql(lite)).toBe(lite);
+    expect(sqlserverDialect.submissionSchoolAnswerSubquery()).toMatch(/\bTOP\b/);
+  });
+});
+
 // -----------------------------------------------------------------------------
 // Row normalisation — the other half of the parity fix.
 //

@@ -159,6 +159,15 @@ const READ_SITES: Record<string, ReadSite> = {
       "are excluded on BOTH sides — here and in `relocateSubmissionsByDeclaredName`'s UPDATE — or the " +
       "number the admin reads would overstate the change.",
   },
+  "queries.ts::reconcileSubmissionSchools": {
+    requires: ["notArchived"],
+    readsSubmissions: true,
+    why:
+      "the admin 'Re-check school assignments' repair: re-derives school_id for active rows whose " +
+      "School answer now resolves to a different school. Archived rows are deliberately skipped — " +
+      "archiving hides a row from views, and re-routing it would change who can open it without " +
+      "anyone asking.",
+  },
   // --- documents.ts --------------------------------------------------------
   "documents.ts::queryDocuments": {
     requires: [],

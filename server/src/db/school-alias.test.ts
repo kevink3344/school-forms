@@ -177,6 +177,70 @@ describe("schools routes — the School Name Matching endpoints", () => {
     expect(routes).toContain("getSchool(schoolId)");
     expect(routes).toContain("relocateSubmissionsByDeclaredName");
   });
+
+  it("exposes the reconcile repair as an admin-only route", () => {
+    // The in-app repair for rows whose school_id was computed before their
+    // school existed or before the alias was recorded (CDM2-00324).
+    expect(routes).toContain('schoolsRouter.post("/reconcile", requireAuth, requireRoles("admin")');
+    expect(routes).toContain("reconcileSubmissionSchools()");
+  });
+});
+
+/** The source of one top-level function, normalised to LF and cut at its closing brace. */
+function functionBody(src: string, name: string): string {
+  const normalised = src.replace(/\r\n/g, "\n");
+  const start = normalised.indexOf(`export async function ${name}(`);
+  if (start === -1) return "";
+  const end = normalised.indexOf("\n}\n", start);
+  return end === -1 ? normalised.slice(start) : normalised.slice(start, end + 3);
+}
+
+describe("relocateSubmissionsByDeclaredName — both shapes of row", () => {
+  const src = read("queries.ts");
+  // The declaration, not the first mention (the doc block above names it too).
+  const body = functionBody(src, "relocateSubmissionsByDeclaredName");
+
+  it("re-files rows whose declared name is NULL but whose School answer matches", () => {
+    // A row written before declared_school_name existed (or whose declared name
+    // was never recorded) carries the spelling only in its answer. Without this
+    // arm a Match reported "0 re-filed" for exactly the rows an admin was fixing.
+    expect(body).toContain("declared_school_name IS NULL");
+    expect(body).toContain("submission_values sv");
+    expect(body).toContain("schoolFieldPredicate()");
+    // The missing declared name is filled in so the row joins the ledger.
+    expect(body).toContain("COALESCE(declared_school_name, @declaredName)");
+  });
+
+  it("keeps the archive rule on the re-file UPDATE", () => {
+    expect(body).toContain('notArchived("submissions")');
+  });
+});
+
+describe("reconcileSubmissionSchools — the re-derive sweep", () => {
+  const src = read("queries.ts");
+  const body = functionBody(src, "reconcileSubmissionSchools");
+
+  it("reads the RAW answer through the dialect subquery and skips archived rows", () => {
+    // RAW (not the resolved name): the sweep records the parent's spelling as
+    // the declared name and resolves it through the same lookup intake uses.
+    expect(body).toContain("submissionSchoolAnswerSubquery()");
+    expect(body).toContain('notArchived("s")');
+  });
+
+  it("resolves through the same lookup intake uses — exact name, then alias", () => {
+    expect(body).toContain("byName.get(key)");
+    expect(body).toContain("findAliasedSchoolId(declared)");
+  });
+
+  it("leaves an answer that matches nothing alone", () => {
+    expect(body).toContain("unresolved += 1");
+    expect(body).toContain("continue;");
+  });
+
+  it("guards the UPDATE so a concurrent change is not clobbered", () => {
+    expect(body).toContain("WHERE id = @id AND (school_id IS NULL OR school_id <> @schoolId)");
+    expect(body).toContain("declared_school_name = COALESCE(declared_school_name, @declaredName)");
+  });
 });
 
 describe("createSchoolAliasSchema", () => {

@@ -214,6 +214,20 @@ export interface Dialect {
   submissionSchoolNameSubquery(): string;
 
   /**
+   * Parenthesised scalar subquery yielding the RAW value of a submission's
+   * "School"-labelled answer — the parent's spelling, before any resolution
+   * against `schools` or `school_name_aliases`.
+   *
+   * The sibling of `submissionSchoolNameSubquery`, which returns the RESOLVED
+   * name. The reconcile sweep needs the raw spelling: it is what
+   * `declared_school_name` records and what the alias ledger keys on, and the
+   * sweep resolves it through the same lookup intake uses.
+   *
+   * Correlated on the outer alias `s` (a `submissions` row).
+   */
+  submissionSchoolAnswerSubquery(): string;
+
+  /**
    * A table-valued expression that yields one row per ANSWER OPTION held in a
    * `submission_values` row, with the option text in a column named `value`.
    *
