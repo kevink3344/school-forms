@@ -170,6 +170,15 @@ export const env = {
     docTemplateId: process.env.GOOGLE_DOC_TEMPLATE_ID ?? "",
     docFolderId: process.env.GOOGLE_DOC_FOLDER_ID ?? "",
     isSharedDrive: process.env.GOOGLE_IS_SHARED_DRIVE === "true",
+    // Minimum gap between Google WRITE calls (Drive copy/create, Docs
+    // batchUpdate), in ms. Google's per-user write quota is per minute, and a
+    // bulk run fires generations back-to-back; a small gap keeps the run under
+    // it. 0 disables the throttle (tests, or an environment with a higher quota).
+    writeThrottleMs: int("GOOGLE_WRITE_THROTTLE_MS", 1200),
+    // How many times a write is retried when Google answers a quota/rate error
+    // (HTTP 429 or the "Quota group for write operations per minute per user
+    // exceeded" message) before the row is marked Failed.
+    writeRetries: int("GOOGLE_WRITE_RETRIES", 4),
   },
 
   // School import: a public ArcGIS GeoJSON feed + the table columns to render.

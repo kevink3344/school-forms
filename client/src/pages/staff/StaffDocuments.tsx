@@ -175,6 +175,13 @@ export default function StaffDocuments() {
         setOutcomes((prev) => ({ ...prev, [row.id]: { kind: "failed", error: message } }));
       }
       setBulk({ done: i + 1, total: queue.length });
+      // ★ A pause between rows. The server throttles its Google writes too, but
+      // spacing the POSTs keeps a large run from piling generations up at once
+      // and is what makes the progress count move at a readable pace. Skipped
+      // after the last row and when the operator has asked to stop.
+      if (i < queue.length - 1 && !cancelRef.current) {
+        await new Promise((resolve) => window.setTimeout(resolve, BULK_ROW_GAP_MS));
+      }
     }
 
     if (failures.length > 0) {
@@ -848,6 +855,13 @@ export default function StaffDocuments() {
 // Doc, so it takes seconds, not milliseconds — asking more often would only add
 // load without making the panel any fresher.
 const BULK_POLL_MS = 2000;
+
+// Pause between rows in a bulk run, in ms. Each generation makes several Google
+// WRITE calls, and Google's per-user write quota is per minute — firing a large
+// group back-to-back trips "Quota group for write operations per minute per
+// user exceeded". The server throttles and retries its own writes as well; this
+// gap is the client half that keeps the queue itself from bursting.
+const BULK_ROW_GAP_MS = 1500;
 
 // One document row's place in the run. `running` is set when the server has
 // accepted the row; the poll moves it to `completed` or `failed`.

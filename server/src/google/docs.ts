@@ -46,6 +46,94 @@ function getAuth() {
   return authClient;
 }
 
+// -----------------------------------------------------------------------------
+// Google write throttling (docs/plans/google-doc.md — quota handling)
+//
+// Google's per-user WRITE quota is per minute ("Quota group for write
+// operations per minute per user exceeded"). A bulk "Generate All" run fires
+// generations back-to-back, and each one makes several write calls (folder
+// create, template copy, Docs batchUpdate), so a large group blows through the
+// quota and the rows land in Failed with that raw message.
+//
+// Two layers, both here so every write path gets them:
+//   1. A minimum gap between write calls (`throttleGoogleWrite`) — spreads a
+//      bulk run out so it stays under the quota in the first place.
+//   2. Retry with backoff on a quota/rate answer (`withGoogleWriteRetry`) — a
+//      burst from another user or a slow minute is waited out rather than
+//      failing the row.
+//
+// The throttle is a simple promise chain (one write at a time, at least
+// `writeThrottleMs` apart). It is per-process, which is enough: the quota is
+// per user, and the bulk loop that causes the burst runs in one process.
+// -----------------------------------------------------------------------------
+
+let lastWriteAt = 0;
+let writeChain: Promise<void> = Promise.resolve();
+
+/** Sleep for `ms` milliseconds. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Wait until at least `env.google.writeThrottleMs` has passed since the
+ * previous write, and claim the slot. Calls are serialised through a promise
+ * chain so two concurrent generations cannot both slip through the gap.
+ */
+export function throttleGoogleWrite(): Promise<void> {
+  const gap = Math.max(0, env.google.writeThrottleMs);
+  if (gap === 0) return Promise.resolve();
+  const run = writeChain.then(async () => {
+    const wait = lastWriteAt + gap - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastWriteAt = Date.now();
+  });
+  // Keep the chain alive even if a caller's promise rejects.
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Is this error Google saying "slow down"? Covers both the HTTP status (429,
+ * or a 403 with a rateLimitExceeded reason) and the message Google returns for
+ * the per-minute write quota, which arrives as a plain Error with no status.
+ */
+export function isGoogleQuotaError(err: unknown): boolean {
+  const e = err as { code?: number | string; status?: number; message?: string; response?: { status?: number; data?: { error?: { message?: string; errors?: { reason?: string }[] } } } };
+  const status = Number(e?.code ?? e?.status ?? e?.response?.status ?? 0);
+  if (status === 429) return true;
+  const message = String(e?.message ?? e?.response?.data?.error?.message ?? "");
+  if (/quota|rate limit|too many requests|userRateLimitExceeded|rateLimitExceeded/i.test(message)) return true;
+  const reasons = e?.response?.data?.error?.errors ?? [];
+  return reasons.some((r) => /rateLimitExceeded|userRateLimitExceeded|quotaExceeded/i.test(String(r.reason ?? "")));
+}
+
+/**
+ * Run a Google WRITE call through the throttle and retry it on a quota error.
+ *
+ * The retry waits exponentially (2s, 4s, 8s, 16s, capped at 30s) with jitter,
+ * so a burst from another user or a slow minute is waited out instead of
+ * failing the row. A non-quota error is rethrown at once — retrying a bad
+ * template id or a missing permission would only delay the failure.
+ */
+export async function withGoogleWriteRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  const retries = Math.max(0, env.google.writeRetries);
+  for (let attempt = 0; ; attempt++) {
+    await throttleGoogleWrite();
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isGoogleQuotaError(err) || attempt >= retries) throw err;
+      const backoff = Math.min(2000 * Math.pow(2, attempt), 30000);
+      const jitter = backoff * (0.5 + Math.random() * 0.5);
+      console.warn(
+        `[google] ${label}: quota error (attempt ${attempt + 1}/${retries + 1}), waiting ${Math.round(jitter)}ms before retry`
+      );
+      await sleep(jitter);
+    }
+  }
+}
+
 /**
  * Find a Drive folder by name directly under `parentId`. Returns its id, or
  * null when it doesn't exist. Only matches folders (mimeType
@@ -169,15 +257,17 @@ async function ensureChildFolder(
   const existing = await findFolderByName(drive, name, parentId);
   if (existing) return existing;
 
-  const res = await drive.files.create({
-    requestBody: {
-      name,
-      mimeType: "application/vnd.google-apps.folder",
-      parents: [parentId],
-    },
-    supportsAllDrives: env.google.isSharedDrive,
-    fields: "id, name",
-  });
+  const res = await withGoogleWriteRetry("create folder", () =>
+    drive.files.create({
+      requestBody: {
+        name,
+        mimeType: "application/vnd.google-apps.folder",
+        parents: [parentId],
+      },
+      supportsAllDrives: env.google.isSharedDrive,
+      fields: "id, name",
+    })
+  );
   return res.data.id ?? null;
 }
 
@@ -249,14 +339,16 @@ export async function copyTemplate(
   templateId: string = env.google.docTemplateId
 ): Promise<string> {
   const drive = google.drive({ version: "v3", auth: getAuth() });
-  const res = await drive.files.copy({
-    fileId: templateId,
-    requestBody: {
-      name: sanitizeFileName(name),
-      ...(parentId ? { parents: [parentId] } : {}),
-    },
-    supportsAllDrives: env.google.isSharedDrive,
-  });
+  const res = await withGoogleWriteRetry("copy template", () =>
+    drive.files.copy({
+      fileId: templateId,
+      requestBody: {
+        name: sanitizeFileName(name),
+        ...(parentId ? { parents: [parentId] } : {}),
+      },
+      supportsAllDrives: env.google.isSharedDrive,
+    })
+  );
   return res.data.id!;
 }
 
@@ -599,10 +691,12 @@ export async function replacePlaceholders(
   }
 
   if (requests.length > 0) {
-    await docs.documents.batchUpdate({
-      documentId: docId,
-      requestBody: { requests },
-    });
+    await withGoogleWriteRetry("fill placeholders", () =>
+      docs.documents.batchUpdate({
+        documentId: docId,
+        requestBody: { requests },
+      })
+    );
   }
 }
 
@@ -750,7 +844,12 @@ async function runGeneration(submissionId: number, dbId: number): Promise<void> 
       { fallback: `Document ${docName} created for ${submission.public_id}` }
     );
   } catch (err) {
-    const message = (err as Error).message;
+    // A quota error that outlived the retries is still Google's raw text; say
+    // what it means and what to do, so the row reads as "try again in a minute"
+    // rather than as a mysterious failure.
+    const message = isGoogleQuotaError(err)
+      ? `Google rate limit reached (too many documents generated in a minute). Wait a minute, then retry. (${(err as Error).message})`
+      : (err as Error).message;
     await markDocumentFailed(dbId, message);
 
     // Admin Slack alert on generation failure (fire-and-forget).
