@@ -46,10 +46,18 @@ function opTakesValue(op: FieldConditionOp): boolean {
   return op === "equals" || op === "not_equals" || op === "contains";
 }
 
-function conditionText(c: FieldCondition, fieldLabel: string): string {
-  const op = OP_LABELS[c.op];
-  if (!opTakesValue(c.op)) return `${fieldLabel} ${op}`;
-  return `${fieldLabel} ${op} "${c.value ?? ""}"`;
+// The condition cell: the field label, the operator in a pastel badge, and (for
+// value operators) the quoted value.
+function ConditionText({ c, fieldLabel }: { c: FieldCondition; fieldLabel: string }) {
+  return (
+    <>
+      {fieldLabel}{" "}
+      <span className={`badge badge-${c.op === "is_blank" || c.op === "is_not_blank" ? "amber" : "slate"} view-cond-op`}>
+        {OP_LABELS[c.op]}
+      </span>
+      {opTakesValue(c.op) ? ` "${c.value ?? ""}"` : ""}
+    </>
+  );
 }
 
 // Copy a string to the clipboard, with a textarea fallback for insecure origins.
@@ -659,7 +667,9 @@ export default function ViewsPage() {
                   <tbody>
                     {conditions.map((c, i) => (
                       <tr key={`${c.field_id}-${i}`}>
-                        <td data-label="Condition">{conditionText(c, fieldLabel(c.field_id))}</td>
+                        <td data-label="Condition">
+                          <ConditionText c={c} fieldLabel={fieldLabel(c.field_id)} />
+                        </td>
                         <td data-label="Actions">
                           <button
                             type="button"

@@ -905,6 +905,10 @@ input.edit-input {
 .badge-teal   { color: var(--filled-fg);   background: var(--filled-bg); border-color: var(--tint-line); }
 .badge-gray   { color: var(--text-muted);  background: var(--panel-bg); border-color: var(--border); }
 
+/* The condition operator in the Views page's View Fields table: a compact pastel
+   badge inline after the field label ("Next Course in Sequence [is blank]"). */
+.badge.view-cond-op { padding: 1px 8px; font-size: 0.6875rem; vertical-align: baseline; }
+
 /* Archived-submission notice (submission detail page).
    Its own class on purpose — `.banner` is this app's top navigation bar, so
    reusing it would restyle the header from a page body.
