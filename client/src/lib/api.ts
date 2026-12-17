@@ -26,6 +26,9 @@ import type {
   ReportQuery,
   ReportView,
   ReportViewInput,
+  FieldView,
+  FieldViewInput,
+  FieldViewRecords,
   ResetPasswordResult,
   Role,
   RoleRow,
@@ -1520,6 +1523,64 @@ export const api = {
       auth: true,
     });
     return data.view;
+  },
+
+  // -------------------------------------------------------------------------
+  // Saved field Views (docs/plans/views-page.md) — admin-only, org-shared.
+  // Every call is by `publicId` (the handle in the View's link).
+  // -------------------------------------------------------------------------
+
+  async listFieldViews(): Promise<FieldView[]> {
+    const data = await request<{ views: FieldView[] }>("/api/views", { auth: true });
+    return data.views;
+  },
+
+  async createFieldView(input: FieldViewInput): Promise<FieldView> {
+    const data = await request<{ view: FieldView }>("/api/views", {
+      method: "POST",
+      auth: true,
+      body: input,
+    });
+    return data.view;
+  },
+
+  async updateFieldView(publicId: string, patch: Partial<FieldViewInput>): Promise<FieldView> {
+    const data = await request<{ view: FieldView }>(`/api/views/${encodeURIComponent(publicId)}`, {
+      method: "PUT",
+      auth: true,
+      body: patch,
+    });
+    return data.view;
+  },
+
+  async deleteFieldView(publicId: string): Promise<void> {
+    await request<void>(`/api/views/${encodeURIComponent(publicId)}`, {
+      method: "DELETE",
+      auth: true,
+    });
+  },
+
+  async setDefaultFieldView(publicId: string): Promise<FieldView> {
+    const data = await request<{ view: FieldView }>(
+      `/api/views/${encodeURIComponent(publicId)}/default`,
+      { method: "POST", auth: true }
+    );
+    return data.view;
+  },
+
+  async useFieldView(publicId: string): Promise<FieldView> {
+    const data = await request<{ view: FieldView }>(
+      `/api/views/${encodeURIComponent(publicId)}/use`,
+      { method: "POST", auth: true }
+    );
+    return data.view;
+  },
+
+  async getFieldViewRecords(publicId: string): Promise<FieldViewRecords> {
+    return request<FieldViewRecords>(
+      `/api/views/${encodeURIComponent(publicId)}/records`,
+      { auth: true }
+    );
   },
 
   // -------------------------------------------------------------------------

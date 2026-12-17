@@ -365,6 +365,52 @@ export function buildSwaggerSpec(req?: Request) {
             },
           },
         },
+        FieldCondition: {
+          type: "object",
+          description: "One condition in a saved field View: a form field, an operator, and (for value operators) a value.",
+          required: ["field_id", "op"],
+          properties: {
+            field_id: { type: "integer" },
+            op: { type: "string", enum: ["is_blank", "is_not_blank", "equals", "not_equals", "contains"] },
+            value: { type: "string", nullable: true },
+          },
+        },
+        FieldView: {
+          type: "object",
+          description: "A saved field View, shared by every admin in the organization. `public_id` is the handle in its link (/admin/views/:publicId).",
+          properties: {
+            id: { type: "integer" },
+            public_id: { type: "string" },
+            name: { type: "string" },
+            form_id: { type: "integer" },
+            conditions: { type: "array", items: { $ref: "#/components/schemas/FieldCondition" } },
+            created_by: { type: "integer", nullable: true },
+            is_default: { type: "boolean" },
+            last_used_at: { type: "string", format: "date-time", nullable: true },
+            created_at: { type: "string", format: "date-time" },
+            updated_at: { type: "string", format: "date-time" },
+          },
+        },
+        FieldViewResponse: {
+          type: "object",
+          properties: { view: { $ref: "#/components/schemas/FieldView" } },
+        },
+        FieldViewList: {
+          type: "object",
+          properties: {
+            views: { type: "array", items: { $ref: "#/components/schemas/FieldView" } },
+          },
+        },
+        FieldViewRecords: {
+          type: "object",
+          properties: {
+            view: { $ref: "#/components/schemas/FieldView" },
+            form_title: { type: "string" },
+            columns: { type: "array", items: { $ref: "#/components/schemas/ExportColumn" } },
+            rows: { type: "array", items: { type: "object", additionalProperties: true } },
+            total: { type: "integer" },
+          },
+        },
         AdhocField: {
           type: "object",
           properties: {
@@ -1712,6 +1758,151 @@ export function buildSwaggerSpec(req?: Request) {
               },
             },
             "404": { description: "View not found (or not owned by the caller)" },
+          },
+        },
+      },
+      "/api/views": {
+        get: {
+          tags: ["Views"],
+          summary: "List every saved field View in the caller's organization (admin, shared)",
+          security: [{ [bearerScheme]: [] }],
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/FieldViewList" } },
+              },
+            },
+          },
+        },
+        post: {
+          tags: ["Views"],
+          summary: "Create a saved field View (admin)",
+          security: [{ [bearerScheme]: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["name", "form_id"],
+                  properties: {
+                    name: { type: "string", maxLength: 120 },
+                    form_id: { type: "integer" },
+                    conditions: { type: "array", items: { $ref: "#/components/schemas/FieldCondition" } },
+                    is_default: { type: "boolean", default: false },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "Created",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/FieldViewResponse" } },
+              },
+            },
+            "400": { description: "Validation error (or a condition on a field the caller may not see)" },
+            "404": { description: "Form not found" },
+            "409": { description: "A view with that name already exists in the organization" },
+          },
+        },
+      },
+      "/api/views/{publicId}": {
+        put: {
+          tags: ["Views"],
+          summary: "Update a saved field View (admin, any admin in the org)",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string", maxLength: 120 },
+                    form_id: { type: "integer" },
+                    conditions: { type: "array", items: { $ref: "#/components/schemas/FieldCondition" } },
+                    is_default: { type: "boolean" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/FieldViewResponse" } },
+              },
+            },
+            "400": { description: "Validation error" },
+            "404": { description: "View not found in the caller's organization" },
+            "409": { description: "A view with that name already exists in the organization" },
+          },
+        },
+        delete: {
+          tags: ["Views"],
+          summary: "Delete a saved field View (admin)",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "204": { description: "Deleted" },
+            "404": { description: "View not found in the caller's organization" },
+          },
+        },
+      },
+      "/api/views/{publicId}/default": {
+        post: {
+          tags: ["Views"],
+          summary: "Make a saved field View the organization's default (admin)",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/FieldViewResponse" } },
+              },
+            },
+            "404": { description: "View not found in the caller's organization" },
+          },
+        },
+      },
+      "/api/views/{publicId}/use": {
+        post: {
+          tags: ["Views"],
+          summary: "Mark a saved field View as recently used (admin)",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/FieldViewResponse" } },
+              },
+            },
+            "404": { description: "View not found in the caller's organization" },
+          },
+        },
+      },
+      "/api/views/{publicId}/records": {
+        get: {
+          tags: ["Views"],
+          summary: "The records a saved field View matches, with the form's visible columns (admin)",
+          security: [{ [bearerScheme]: [] }],
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/FieldViewRecords" } },
+              },
+            },
+            "403": { description: "Forbidden: no access to this form" },
+            "404": { description: "View or form not found" },
           },
         },
       },

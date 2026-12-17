@@ -2576,6 +2576,53 @@ export const SQLSERVER_DDL_STATEMENTS: string[] = [
        FOREIGN KEY (document_id) REFERENCES dbo.documents(id) ON DELETE CASCADE;`,
   `${indexGuard("IX_document_events_document", "document_events", ["document_id", "id"])}
      CREATE INDEX IX_document_events_document ON dbo.document_events(document_id, id);`,
+
+  // ---------------------------------------------------------------------
+  // Saved field Views (docs/plans/views-page.md)
+  //
+  // A View is a named, reusable filter over one form's fields: an ordered list
+  // of field conditions (stored as JSON) plus the columns shown for the matching
+  // records. **Shared by the organization** — every admin in the org sees and
+  // can open every View — so the row is keyed by `organization_id`, not
+  // `user_id`. `public_id` is the stable, opaque handle in the View's link
+  // (`/admin/views/:publicId`); `created_by` records who made it (display only).
+  //
+  // The FKs are added in their OWN guarded batches below, never inline: staging's
+  // ids are BIGINT and an inline INT→BIGINT FK fails the whole CREATE TABLE
+  // (error 1750). See per-form-document-options.md §6.1.
+  // ---------------------------------------------------------------------
+  `IF OBJECT_ID('dbo.field_views', 'U') IS NULL
+   CREATE TABLE dbo.field_views (
+     id              INT IDENTITY(1,1) PRIMARY KEY,
+     public_id       NVARCHAR(64) NOT NULL,
+     organization_id INT NOT NULL,
+     name            NVARCHAR(120) NOT NULL,
+     form_id         INT NOT NULL,
+     conditions      NVARCHAR(MAX) NULL,
+     created_by      INT NULL,
+     is_default      BIT NOT NULL CONSTRAINT DF_field_views_is_default DEFAULT 0,
+     last_used_at    DATETIME2 NULL,
+     created_at      DATETIME2 NOT NULL CONSTRAINT DF_field_views_created_at DEFAULT SYSUTCDATETIME(),
+     updated_at      DATETIME2 NOT NULL CONSTRAINT DF_field_views_updated_at DEFAULT SYSUTCDATETIME()
+   );`,
+  `${indexGuard("UX_field_views_public_id", "field_views", ["public_id"])}
+     CREATE UNIQUE INDEX UX_field_views_public_id ON dbo.field_views(public_id);`,
+  `${indexGuard("UX_field_views_org_name", "field_views", ["organization_id", "name"])}
+     CREATE UNIQUE INDEX UX_field_views_org_name ON dbo.field_views(organization_id, name);`,
+  `${indexGuard("IX_field_views_org", "field_views", ["organization_id"])}
+     CREATE INDEX IX_field_views_org ON dbo.field_views(organization_id);`,
+  `${fkGuard("field_views", "organization_id", "organizations")}
+     AND ${isSameTypeAs("field_views", "organization_id", "organizations", "id")}
+     ALTER TABLE dbo.field_views ADD CONSTRAINT FK_field_views_org
+       FOREIGN KEY (organization_id) REFERENCES dbo.organizations(id);`,
+  `${fkGuard("field_views", "form_id", "forms")}
+     AND ${isSameTypeAs("field_views", "form_id", "forms", "id")}
+     ALTER TABLE dbo.field_views ADD CONSTRAINT FK_field_views_form
+       FOREIGN KEY (form_id) REFERENCES dbo.forms(id) ON DELETE CASCADE;`,
+  `${fkGuard("field_views", "created_by", "users")}
+     AND ${isSameTypeAs("field_views", "created_by", "users", "id")}
+     ALTER TABLE dbo.field_views ADD CONSTRAINT FK_field_views_created_by
+       FOREIGN KEY (created_by) REFERENCES dbo.users(id) ON DELETE SET NULL;`,
 ];
 
 // A saved report configuration. `filters`/`columns` are JSON strings in the DB
@@ -2597,6 +2644,46 @@ export interface ReportView {
 
 export const REPORT_FORMATS = ["csv", "xlsx", "pdf"] as const;
 export type ReportFormat = (typeof REPORT_FORMATS)[number];
+
+// -----------------------------------------------------------------------------
+// Saved field Views (docs/plans/views-page.md)
+//
+// The operators a View condition can use. Five only — no `starts_with`, no date
+// range (confirmed 2026-12-16).
+// -----------------------------------------------------------------------------
+export const FIELD_CONDITION_OPS = [
+  "is_blank",
+  "is_not_blank",
+  "equals",
+  "not_equals",
+  "contains",
+] as const;
+export type FieldConditionOp = (typeof FIELD_CONDITION_OPS)[number];
+
+// One condition in a View: a form field, an operator, and (for the value-taking
+// operators) the value to compare against. `value` is null for is_blank /
+// is_not_blank.
+export interface FieldCondition {
+  field_id: number;
+  op: FieldConditionOp;
+  value: string | null;
+}
+
+// A saved View row. `conditions` is a JSON string in the DB but is exposed to
+// the API as a parsed array (see queries.listFieldViews). Shared by the org.
+export interface FieldView {
+  id: number;
+  public_id: string;
+  organization_id: number;
+  name: string;
+  form_id: number;
+  conditions: FieldCondition[];
+  created_by: number | null;
+  is_default: boolean;
+  last_used_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
 
 // An admin-authored notice shown to everyone in one organization until each
 // person closes it out. `body` is optional in the UI but NOT NULL in the DB, so

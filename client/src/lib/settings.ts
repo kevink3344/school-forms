@@ -179,13 +179,14 @@ export function documentsEnabledFor(raw: string | null | undefined, role: string
 // could switch Documents on in the Documents Link panel and still see no link,
 // with nothing on screen explaining why. Forms and Reports have no dedicated
 // control of their own, so they belong here.
-export const MENU_ITEMS = ["forms", "reports", "available_forms", "access_requests"] as const;
+export const MENU_ITEMS = ["forms", "reports", "views", "available_forms", "access_requests"] as const;
 export type MenuItemKey = (typeof MENU_ITEMS)[number];
 
 // Human-facing label for a menu item.
 export const MENU_ITEM_LABELS: Record<MenuItemKey, string> = {
   forms: "Forms",
   reports: "Reports",
+  views: "Views",
   // ★ Added for the Available Forms page (docs/plans/public-private-forms.md
   // §16.5). Unlike `documents`, this link has NO dedicated per-role setting of
   // its own — it is available to every internal role — so a `menu_items` key is

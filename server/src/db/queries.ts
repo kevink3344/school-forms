@@ -2,8 +2,8 @@ import { getClient, getDbKind } from "./pool.js";
 import { getDialect } from "./dialect/index.js";
 import { SCHOOL_FIELD_LABELS, schoolFieldPredicate, notArchived, archivedOnly } from "./dialect/shared.js";
 import { planSubmissionFields, normalizeItemId, adhocRowsMatchingLabel, type IncomingAnswer } from "../webhook/field-mapping.js";
-import { formatSubmissionPublicId, fieldAccessRoles, canSeeField, canUseAttachments, schoolYearForDate, messageAudienceRoles, COLLECTION_FIELD_TYPES, normalizeSchoolKey, resolveDocOptions } from "./schema.js";
-import type { FormVisibility, SchoolAlias } from "./schema.js";
+import { formatSubmissionPublicId, fieldAccessRoles, canSeeField, canUseAttachments, schoolYearForDate, messageAudienceRoles, COLLECTION_FIELD_TYPES, normalizeSchoolKey, resolveDocOptions, FIELD_CONDITION_OPS } from "./schema.js";
+import type { FormVisibility, SchoolAlias, FieldCondition, FieldConditionOp } from "./schema.js";
 import { findAliasedSchoolId, invalidateSchoolAliasCache } from "./school-alias-cache.js";
 import { formVisibilityClause, type FormViewer } from "../access/formAccess.js";
 import { listDocumentsBySubmission, recordDocumentPlacement } from "./documents.js";
@@ -2333,6 +2333,11 @@ export interface SubmissionListFilters {
   // rows underneath it. Adding it in one place only is the exact drift that
   // shared reader exists to prevent.
   viewer?: FormViewer | null;
+  // Saved field Views (docs/plans/views-page.md §6.2): an AND-ed list of field
+  // conditions. Each becomes an EXISTS / NOT EXISTS against submission_values.
+  // The route authorizes each field id against the caller's visible columns
+  // before it reaches the query, the same way `answerFieldId` is authorized.
+  fieldConditions?: { fieldId: number; op: FieldConditionOp; value: string | null }[] | null;
 }
 
 /**
@@ -2427,6 +2432,76 @@ function buildSubmissionFilters(params: SubmissionListFilters): {
     );
     p.answerValue = params.answerValue;
     p.answerValuePattern = `%"${params.answerValue.replace(/[\\%_\[]/g, (m) => `\\${m}`)}"%`;
+  }
+  // Saved field Views (docs/plans/views-page.md §6.2): an AND-ed list of field
+  // conditions, each an EXISTS / NOT EXISTS against submission_values. All values
+  // are bound parameters — never interpolated — and the LIKE pattern escapes
+  // wildcards the way `answerValuePattern` does above.
+  if (params.fieldConditions && params.fieldConditions.length) {
+    params.fieldConditions.forEach((cond, i) => {
+      const fieldParam = `fcField${i}`;
+      p[fieldParam] = cond.fieldId;
+      const notBlank =
+        `LTRIM(RTRIM(CAST(svc.value AS NVARCHAR(MAX)))) <> ''`;
+      if (cond.op === "is_blank") {
+        clauses.push(
+          `NOT EXISTS (SELECT 1 FROM dbo.submission_values svc` +
+            ` WHERE svc.submission_id = s.id` +
+            ` AND svc.field_id = @${fieldParam}` +
+            ` AND svc.value IS NOT NULL AND ${notBlank})`
+        );
+        return;
+      }
+      if (cond.op === "is_not_blank") {
+        clauses.push(
+          `EXISTS (SELECT 1 FROM dbo.submission_values svc` +
+            ` WHERE svc.submission_id = s.id` +
+            ` AND svc.field_id = @${fieldParam}` +
+            ` AND svc.value IS NOT NULL AND ${notBlank})`
+        );
+        return;
+      }
+      const value = cond.value ?? "";
+      const valueParam = `fcValue${i}`;
+      p[valueParam] = value;
+      // Exact-answer semantics match the existing `answerFieldId` filter: a
+      // collection (checkbox) answer is stored as a JSON array, so the quoted
+      // option is also matched as a substring — `"NC Math"` cannot match
+      // `"NC Math 2"` because the closing quote is part of the pattern.
+      const patternParam = `fcPattern${i}`;
+      p[patternParam] = `%"${value.replace(/[\\%_\[]/g, (m) => `\\${m}`)}"%`;
+      const exactMatch =
+        `(svc.value = @${valueParam}` +
+        ` OR CAST(svc.value AS NVARCHAR(MAX)) LIKE @${patternParam} ESCAPE '\\')`;
+      if (cond.op === "equals") {
+        clauses.push(
+          `EXISTS (SELECT 1 FROM dbo.submission_values svc` +
+            ` WHERE svc.submission_id = s.id` +
+            ` AND svc.field_id = @${fieldParam}` +
+            ` AND ${exactMatch})`
+        );
+        return;
+      }
+      if (cond.op === "not_equals") {
+        clauses.push(
+          `NOT EXISTS (SELECT 1 FROM dbo.submission_values svc` +
+            ` WHERE svc.submission_id = s.id` +
+            ` AND svc.field_id = @${fieldParam}` +
+            ` AND ${exactMatch})`
+        );
+        return;
+      }
+      // `contains`
+      const likeParam = `fcLike${i}`;
+      p[likeParam] = `%${value.replace(/[\\%_\[]/g, (m) => `\\${m}`)}%`;
+      clauses.push(
+        `EXISTS (SELECT 1 FROM dbo.submission_values svc` +
+          ` WHERE svc.submission_id = s.id` +
+          ` AND svc.field_id = @${fieldParam}` +
+          ` AND svc.value IS NOT NULL` +
+          ` AND CAST(svc.value AS NVARCHAR(MAX)) LIKE @${likeParam} ESCAPE '\\')`
+      );
+    });
   }
   if (params.q && params.q.trim()) {
     // Escape LIKE wildcards so a literal `%` or `_` in the search term matches
@@ -4255,6 +4330,249 @@ export async function touchReportView(id: number, userId: number): Promise<void>
   await execute(
     `UPDATE dbo.report_views SET last_used_at = SYSUTCDATETIME() WHERE id = @id AND user_id = @userId`,
     { id, userId }
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Saved field Views (dbo.field_views) — docs/plans/views-page.md
+//
+// A View is SHARED by the organization (every admin in the org sees and can open
+// every View), so every read and write is scoped by `organization_id`, not by
+// `user_id`. `public_id` is the stable handle in the View's link
+// (`/admin/views/:publicId`); `created_by` records who made it (display only).
+// -----------------------------------------------------------------------------
+export interface FieldViewRow {
+  id: number;
+  public_id: string;
+  organization_id: number;
+  name: string;
+  form_id: number;
+  // Parsed from the stored JSON array; [] when the blob is empty/corrupt.
+  conditions: FieldCondition[];
+  created_by: number | null;
+  is_default: boolean;
+  last_used_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface RawFieldViewRow {
+  id: number;
+  public_id: string;
+  organization_id: number;
+  name: string;
+  form_id: number;
+  conditions: string | null;
+  created_by: number | null;
+  is_default: boolean;
+  last_used_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const FIELD_VIEW_COLUMNS = `id, public_id, organization_id, name, form_id, conditions,
+        created_by, is_default, last_used_at, created_at, updated_at`;
+
+function parseFieldConditions(raw: string | null): FieldCondition[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: FieldCondition[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const c = item as Record<string, unknown>;
+      const fieldId = Number(c.field_id);
+      const op = String(c.op ?? "");
+      if (!Number.isInteger(fieldId) || fieldId <= 0) continue;
+      if (!(FIELD_CONDITION_OPS as readonly string[]).includes(op)) continue;
+      const value = c.value === null || c.value === undefined ? null : String(c.value);
+      out.push({ field_id: fieldId, op: op as FieldConditionOp, value });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function toFieldViewRow(r: RawFieldViewRow): FieldViewRow {
+  return {
+    ...r,
+    organization_id: Number(r.organization_id),
+    form_id: Number(r.form_id),
+    created_by: r.created_by === null || r.created_by === undefined ? null : Number(r.created_by),
+    conditions: parseFieldConditions(r.conditions),
+    is_default: Boolean(r.is_default),
+  };
+}
+
+// An opaque, URL-safe handle for the View's link. Not the numeric id (guessable)
+// and not the name (a rename would break a shared link). 8 base-32 characters.
+export function generateFieldViewPublicId(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars, no 0/O/1/I
+  let out = "";
+  for (let i = 0; i < 8; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  return `VW-${out}`;
+}
+
+export async function listFieldViews(organizationId: number): Promise<FieldViewRow[]> {
+  const rows = await execute<RawFieldViewRow>(
+    `SELECT ${FIELD_VIEW_COLUMNS} FROM dbo.field_views
+     WHERE organization_id = @organizationId
+     ORDER BY is_default DESC, COALESCE(last_used_at, updated_at) DESC, name ASC`,
+    { organizationId }
+  );
+  return rows.map(toFieldViewRow);
+}
+
+export async function getFieldViewByPublicId(
+  publicId: string,
+  organizationId: number
+): Promise<FieldViewRow | null> {
+  const rows = await execute<RawFieldViewRow>(
+    `SELECT ${FIELD_VIEW_COLUMNS} FROM dbo.field_views
+     WHERE public_id = @publicId AND organization_id = @organizationId`,
+    { publicId, organizationId }
+  );
+  return rows[0] ? toFieldViewRow(rows[0]) : null;
+}
+
+export async function findFieldViewByName(
+  organizationId: number,
+  name: string
+): Promise<FieldViewRow | null> {
+  const rows = await execute<RawFieldViewRow>(
+    `SELECT ${FIELD_VIEW_COLUMNS} FROM dbo.field_views
+     WHERE organization_id = @organizationId AND name = @name`,
+    { organizationId, name }
+  );
+  return rows[0] ? toFieldViewRow(rows[0]) : null;
+}
+
+async function clearDefaultFieldView(organizationId: number): Promise<void> {
+  await execute(
+    `UPDATE dbo.field_views SET is_default = 0, updated_at = SYSUTCDATETIME()
+     WHERE organization_id = @organizationId AND is_default = 1`,
+    { organizationId }
+  );
+}
+
+export async function createFieldView(input: {
+  organizationId: number;
+  name: string;
+  formId: number;
+  conditions: FieldCondition[];
+  createdBy: number | null;
+  isDefault: boolean;
+}): Promise<FieldViewRow> {
+  if (input.isDefault) await clearDefaultFieldView(input.organizationId);
+  const publicId = generateFieldViewPublicId();
+  const rows = await execute<{ id: number }>(
+    dialect().insertReturning({
+      table: "field_views",
+      columns: [
+        "public_id",
+        "organization_id",
+        "name",
+        "form_id",
+        "conditions",
+        "created_by",
+        "is_default",
+      ],
+      returning: ["id"],
+      values: "@publicId, @organizationId, @name, @formId, @conditions, @createdBy, @isDefault",
+    }),
+    {
+      publicId,
+      organizationId: input.organizationId,
+      name: input.name,
+      formId: input.formId,
+      conditions: JSON.stringify(input.conditions ?? []),
+      createdBy: input.createdBy,
+      isDefault: input.isDefault,
+    }
+  );
+  const created = await getFieldViewByPublicId(publicId, input.organizationId);
+  if (!created) throw new Error("Failed to load the created view");
+  return created;
+}
+
+export async function updateFieldView(
+  publicId: string,
+  organizationId: number,
+  patch: {
+    name?: string;
+    formId?: number;
+    conditions?: FieldCondition[];
+    isDefault?: boolean;
+  }
+): Promise<FieldViewRow | null> {
+  if (patch.isDefault) await clearDefaultFieldView(organizationId);
+
+  const sets: string[] = ["updated_at = SYSUTCDATETIME()"];
+  const p: Record<string, unknown> = { publicId, organizationId };
+  if (patch.name !== undefined) {
+    sets.push("name = @name");
+    p.name = patch.name;
+  }
+  if (patch.formId !== undefined) {
+    sets.push("form_id = @formId");
+    p.formId = patch.formId;
+  }
+  if (patch.conditions !== undefined) {
+    sets.push("conditions = @conditions");
+    p.conditions = JSON.stringify(patch.conditions ?? []);
+  }
+  if (patch.isDefault !== undefined) {
+    sets.push("is_default = @isDefault");
+    p.isDefault = patch.isDefault;
+  }
+
+  const updated = await execute<{ id: number }>(
+    dialect().updateReturning({
+      table: "field_views",
+      set: sets.join(", "),
+      where: "public_id = @publicId AND organization_id = @organizationId",
+      returning: ["id"],
+    }),
+    p
+  );
+  if (!updated[0]) return null;
+  return getFieldViewByPublicId(publicId, organizationId);
+}
+
+export async function deleteFieldView(publicId: string, organizationId: number): Promise<boolean> {
+  const rows = await execute<{ id: number }>(
+    dialect().deleteReturning({
+      table: "field_views",
+      where: "public_id = @publicId AND organization_id = @organizationId",
+      returning: ["id"],
+    }),
+    { publicId, organizationId }
+  );
+  return rows.length > 0;
+}
+
+export async function setDefaultFieldView(
+  publicId: string,
+  organizationId: number
+): Promise<FieldViewRow | null> {
+  const existing = await getFieldViewByPublicId(publicId, organizationId);
+  if (!existing) return null;
+  await execute(
+    `UPDATE dbo.field_views
+     SET is_default = CASE WHEN public_id = @publicId THEN 1 ELSE 0 END, updated_at = SYSUTCDATETIME()
+     WHERE organization_id = @organizationId`,
+    { publicId, organizationId }
+  );
+  return getFieldViewByPublicId(publicId, organizationId);
+}
+
+export async function touchFieldView(publicId: string, organizationId: number): Promise<void> {
+  await execute(
+    `UPDATE dbo.field_views SET last_used_at = SYSUTCDATETIME()
+     WHERE public_id = @publicId AND organization_id = @organizationId`,
+    { publicId, organizationId }
   );
 }
 

@@ -17,6 +17,7 @@ import { submissionsRouter } from "./routes/submissions.js";
 import { organizationsRouter } from "./routes/organizations.js";
 import { exportRouter } from "./routes/export.js";
 import { reportsRouter } from "./routes/reports.js";
+import { viewsRouter } from "./routes/views.js";
 import { webhookRouter } from "./routes/webhook.js";
 import { webhookEventsRouter } from "./routes/webhookEvents.js";
 import { documentsRouter } from "./routes/documents.js";
@@ -176,6 +177,7 @@ app.use("/api/submissions", submissionsRouter);
 app.use("/api/organizations", organizationsRouter);
 app.use("/api/export", exportRouter);
 app.use("/api/reports", reportsRouter);
+app.use("/api/views", viewsRouter);
 // Mounted before the webhook router so the log's own paths are matched first;
 // they cannot actually collide (`/events` vs `/google`) but the ordering keeps
 // the reader from having to prove that.

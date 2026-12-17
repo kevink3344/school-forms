@@ -8,6 +8,7 @@ import {
   FileStack,
   FileText,
   BarChart3,
+  Filter,
   Settings,
   Download,
   KeyRound,
@@ -449,6 +450,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <NavLink to="/admin/reports" className="sidebar-link" onClick={() => setSidebarOpen(false)}>
                   <BarChart3 size={18} />
                   <span className="s-label">Reports</span>
+                </NavLink>
+              )}
+              {/* Views (docs/plans/views-page.md) — admin-only, directly below
+                  Reports. The link is gated by the `views` menu key like Reports;
+                  the page itself is admin-only, so it only renders here. */}
+              {menuVisible("views") && (
+                <NavLink to="/admin/views" className="sidebar-link" onClick={() => setSidebarOpen(false)}>
+                  <Filter size={18} />
+                  <span className="s-label">Views</span>
                 </NavLink>
               )}
               {/* The Webhook Log is no longer a sidebar item — it opens from the

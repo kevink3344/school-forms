@@ -374,6 +374,26 @@ const TURSO_DDL: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS UX_report_views_user_name ON report_views(user_id, name)`,
   `CREATE INDEX IF NOT EXISTS IX_report_views_user ON report_views(user_id)`,
 
+  // --- field_views ----------------------------------------------------------
+  // Saved field Views (docs/plans/views-page.md) — shared by the organization,
+  // keyed by organization_id, with a public_id for the shareable link.
+  `CREATE TABLE IF NOT EXISTS field_views (
+     id              INTEGER PRIMARY KEY AUTOINCREMENT,
+     public_id       TEXT NOT NULL,
+     organization_id INTEGER NOT NULL REFERENCES organizations(id),
+     name            TEXT NOT NULL,
+     form_id         INTEGER NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+     conditions      TEXT,
+     created_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+     is_default      BOOLEAN NOT NULL DEFAULT 0,
+     last_used_at    TEXT,
+     created_at      TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+     updated_at      TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+   )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS UX_field_views_public_id ON field_views(public_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS UX_field_views_org_name ON field_views(organization_id, name)`,
+  `CREATE INDEX IF NOT EXISTS IX_field_views_org ON field_views(organization_id)`,
+
   // --- user_form_view_columns -----------------------------------------------
   // The per-user Submissions grid column selection. Supersedes forms.view_columns,
   // which held ONE value per form and so was shared by every user — once staff

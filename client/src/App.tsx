@@ -13,6 +13,7 @@ import StaffQueue from "./pages/staff/StaffQueue";
 import StaffDocuments from "./pages/staff/StaffDocuments";
 import StaffSubmissionDetail from "./pages/staff/StaffSubmissionDetail";
 import ReportsPage from "./pages/reports/ReportsPage";
+import ViewsPage from "./pages/admin/ViewsPage";
 import AvailableForms from "./pages/forms/AvailableForms";
 import ChangePasswordPage, { FORCED_PASSWORD_PATH } from "./pages/account/ChangePasswordPage";
 import ParentSubmit from "./pages/parent/ParentSubmit";
@@ -114,6 +115,26 @@ export default function App() {
           <ProtectedRoute roles={["admin"]}>
             <AppShell>
               <ReportsPage />
+            </AppShell>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/views"
+        element={
+          <ProtectedRoute roles={["admin"]}>
+            <AppShell>
+              <ViewsPage />
+            </AppShell>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/views/:publicId"
+        element={
+          <ProtectedRoute roles={["admin"]}>
+            <AppShell>
+              <ViewsPage />
             </AppShell>
           </ProtectedRoute>
         }

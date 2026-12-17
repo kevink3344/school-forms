@@ -871,6 +871,50 @@ export interface ReportViewInput {
 }
 
 // ---------------------------------------------------------------------------
+// Saved field Views (docs/plans/views-page.md)
+//
+// A View is a named, reusable filter over one form's fields — an ordered list
+// of conditions (AND-ed) plus the columns shown for the matching records.
+// Shared by every admin in the organization; `public_id` is the handle in its
+// link (/admin/views/:publicId).
+// ---------------------------------------------------------------------------
+export type FieldConditionOp = "is_blank" | "is_not_blank" | "equals" | "not_equals" | "contains";
+
+export interface FieldCondition {
+  field_id: number;
+  op: FieldConditionOp;
+  value: string | null;
+}
+
+export interface FieldView {
+  id: number;
+  public_id: string;
+  name: string;
+  form_id: number;
+  conditions: FieldCondition[];
+  created_by: number | null;
+  is_default: boolean;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldViewInput {
+  name: string;
+  form_id: number;
+  conditions: FieldCondition[];
+  is_default?: boolean;
+}
+
+export interface FieldViewRecords {
+  view: FieldView;
+  form_title: string;
+  columns: ExportColumn[];
+  rows: Record<string, unknown>[];
+  total: number;
+}
+
+// ---------------------------------------------------------------------------
 // Webhook intake log (docs/plans/webhook-log.md)
 //
 // Every inbound Google Forms webhook attempt is recorded, succeeded or failed

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FORM_STATUS, SUBMISSION_STATUS, FIELD_TYPES, REPORT_FORMATS, FORM_VISIBILITY, TEST_ASSIGNED_VALUES } from "./db/schema.js";
+import { FORM_STATUS, SUBMISSION_STATUS, FIELD_TYPES, REPORT_FORMATS, FORM_VISIBILITY, TEST_ASSIGNED_VALUES, FIELD_CONDITION_OPS } from "./db/schema.js";
 
 // -----------------------------------------------------------------------------
 // Per-form document options (docs/plans/per-form-document-options.md §3.2)
@@ -809,6 +809,42 @@ export const updateReportViewSchema = z
     filters: reportFiltersSchema.optional(),
     columns: z.array(reportColumnKey).nullable().optional(),
     format: z.enum(REPORT_FORMATS).optional(),
+    is_default: z.boolean().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: "At least one field is required" });
+
+// -----------------------------------------------------------------------------
+// Saved field Views (docs/plans/views-page.md)
+// -----------------------------------------------------------------------------
+
+// One condition in a View: a form field, an operator, and (for the value-taking
+// operators) a value. `is_blank` / `is_not_blank` take no value — a supplied
+// one is ignored (normalised to null) rather than rejected, so a client that
+// always sends a value still validates.
+export const fieldConditionSchema = z
+  .object({
+    field_id: z.number().int().positive(),
+    op: z.enum(FIELD_CONDITION_OPS),
+    value: z.string().max(500).nullable().optional(),
+  })
+  .transform((c) => ({
+    field_id: c.field_id,
+    op: c.op,
+    value: c.op === "is_blank" || c.op === "is_not_blank" ? null : (c.value ?? ""),
+  }));
+
+export const createFieldViewSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  form_id: z.number().int().positive(),
+  conditions: z.array(fieldConditionSchema).max(50).default([]),
+  is_default: z.boolean().default(false),
+});
+
+export const updateFieldViewSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    form_id: z.number().int().positive().optional(),
+    conditions: z.array(fieldConditionSchema).max(50).optional(),
     is_default: z.boolean().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, { message: "At least one field is required" });
