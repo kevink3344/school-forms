@@ -408,7 +408,9 @@ export function buildSwaggerSpec(req?: Request) {
             form_title: { type: "string" },
             columns: { type: "array", items: { $ref: "#/components/schemas/ExportColumn" } },
             rows: { type: "array", items: { type: "object", additionalProperties: true } },
-            total: { type: "integer" },
+            total: { type: "integer", description: "The full number of rows the View matches." },
+            offset: { type: "integer", description: "The offset of this page." },
+            limit: { type: "integer", description: "The page size (default 50, max 200)." },
           },
         },
         AdhocField: {
@@ -1892,8 +1894,14 @@ export function buildSwaggerSpec(req?: Request) {
         get: {
           tags: ["Views"],
           summary: "The records a saved field View matches, with the form's visible columns (admin)",
+          description:
+            "Paged: 50 records per page by default. `total` is the full match count; `rows` is the requested page.",
           security: [{ [bearerScheme]: [] }],
-          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          parameters: [
+            { name: "publicId", in: "path", required: true, schema: { type: "string" } },
+            { name: "offset", in: "query", required: false, schema: { type: "integer", minimum: 0, default: 0 } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } },
+          ],
           responses: {
             "200": {
               description: "OK",

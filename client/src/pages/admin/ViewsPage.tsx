@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Check, Copy, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import { PageHead } from "../../components/layout";
 import { renderValue } from "../../components/FieldValue";
@@ -38,6 +38,9 @@ const OP_LABELS: Record<FieldConditionOp, string> = {
 };
 
 const OP_OPTIONS: FieldConditionOp[] = ["is_blank", "is_not_blank", "equals", "not_equals", "contains"];
+
+// Records per page in the View Records table.
+const RECORDS_PAGE_SIZE = 50;
 
 function opTakesValue(op: FieldConditionOp): boolean {
   return op === "equals" || op === "not_equals" || op === "contains";
@@ -190,7 +193,25 @@ export default function ViewsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // When the active View changes, load its conditions and records.
+  // Load one page of the active View's records at `offset` (50 per page).
+  const loadRecords = useCallback(
+    async (publicId: string, offset: number) => {
+      setLoadingRecords(true);
+      try {
+        const r = await api.getFieldViewRecords(publicId, { offset, limit: RECORDS_PAGE_SIZE });
+        setRecords(r);
+      } catch (err) {
+        setRecords(null);
+        setError(err instanceof ApiError ? err.message : "Could not load records");
+      } finally {
+        setLoadingRecords(false);
+      }
+    },
+    []
+  );
+
+  // When the active View changes, load its conditions and the first page of
+  // records.
   useEffect(() => {
     if (!activeView) {
       setConditions([]);
@@ -204,20 +225,12 @@ export default function ViewsPage() {
       .getForm(activeView.form_id)
       .then((f) => setFields(f.fields ?? []))
       .catch(() => setFields([]));
-    // Load the records.
-    setLoadingRecords(true);
+    // Load the first page of records.
     setRecords(null);
-    api
-      .getFieldViewRecords(activeView.public_id)
-      .then((r) => setRecords(r))
-      .catch((err) => {
-        setRecords(null);
-        setError(err instanceof ApiError ? err.message : "Could not load records");
-      })
-      .finally(() => setLoadingRecords(false));
+    void loadRecords(activeView.public_id, 0);
     // Stamp last_used_at (fire-and-forget).
     api.useFieldView(activeView.public_id).catch(() => {});
-  }, [activeView]);
+  }, [activeView, loadRecords]);
 
   // Keep the address bar in step with the selected View.
   const selectView = (view: FieldView) => {
@@ -268,9 +281,8 @@ export default function ViewsPage() {
     try {
       const updated = await api.updateFieldView(activeView.public_id, { conditions });
       setViews((v) => v.map((x) => (x.public_id === updated.public_id ? updated : x)));
-      // Reload the records so the table reflects the new conditions.
-      const r = await api.getFieldViewRecords(updated.public_id);
-      setRecords(r);
+      // Reload the first page of records so the table reflects the new conditions.
+      await loadRecords(updated.public_id, 0);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save view");
     } finally {
@@ -771,6 +783,47 @@ export default function ViewsPage() {
                       })}
                     </tbody>
                   </table>
+                  {/* Pager: 50 records per page. Shown only when there is more
+                      than one page (or the reader is past the first page). */}
+                  {(records.offset > 0 || records.offset + records.rows.length < records.total) && (
+                    <div
+                      className="card-foot"
+                      style={{ display: "flex", alignItems: "center", gap: 12 }}
+                    >
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={records.offset <= 0 || loadingRecords}
+                        onClick={() =>
+                          activeView &&
+                          void loadRecords(
+                            activeView.public_id,
+                            Math.max(records.offset - RECORDS_PAGE_SIZE, 0)
+                          )
+                        }
+                      >
+                        <ChevronLeft size={14} /> Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={
+                          records.offset + records.rows.length >= records.total || loadingRecords
+                        }
+                        onClick={() =>
+                          activeView &&
+                          void loadRecords(activeView.public_id, records.offset + RECORDS_PAGE_SIZE)
+                        }
+                      >
+                        Next <ChevronRight size={14} />
+                      </button>
+                      <div className="spacer" style={{ flex: 1 }} />
+                      <span className="file-note" style={{ marginTop: 0 }}>
+                        Showing {records.offset + 1}–{records.offset + records.rows.length} of{" "}
+                        {records.total}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

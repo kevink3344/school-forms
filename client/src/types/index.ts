@@ -911,7 +911,11 @@ export interface FieldViewRecords {
   form_title: string;
   columns: ExportColumn[];
   rows: Record<string, unknown>[];
+  // The full number of rows the View matches (not just this page).
   total: number;
+  // The page this response is for.
+  offset: number;
+  limit: number;
 }
 
 // ---------------------------------------------------------------------------

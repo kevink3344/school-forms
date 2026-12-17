@@ -274,13 +274,21 @@ viewsRouter.post("/:publicId/use", requireAuth, requireRoles("admin"), async (re
 });
 
 // -----------------------------------------------------------------------------
-// GET /api/views/:publicId/records — the rows a View matches, plus the form's
-// visible columns (the shape the read-only records table needs).
+// GET /api/views/:publicId/records?offset=&limit= — the rows a View matches, plus
+// the form's visible columns (the shape the read-only records table needs).
 //
 // The conditions are translated into SubmissionListFilters and run through the
 // SAME listSubmissions + buildSubmissionFilters every other submission list uses,
 // so org scope, private-form visibility and the archive rule all apply.
+//
+// ★ Paged: 50 records per page by default (the Views page shows 50 at a time).
+// The filter builder has no OFFSET support, so the full matching set is read and
+// then sliced here — `total` is the full match count, and the slice is one page.
+// `offset`/`limit` are clamped so a bad value cannot ask for an unbounded page.
 // -----------------------------------------------------------------------------
+const RECORDS_PAGE_SIZE = 50;
+const RECORDS_MAX_LIMIT = 200;
+
 viewsRouter.get("/:publicId/records", requireAuth, requireRoles("admin"), async (req, res, next) => {
   try {
     const organizationId = orgIdOf(req.user!);
@@ -337,6 +345,16 @@ viewsRouter.get("/:publicId/records", requireAuth, requireRoles("admin"), async 
       };
     });
 
+    // Paging: default 50 per page; clamp offset/limit.
+    const rawOffset = Number(req.query.offset);
+    const offset = Number.isInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0;
+    const rawLimit = Number(req.query.limit);
+    const limit =
+      Number.isInteger(rawLimit) && rawLimit > 0
+        ? Math.min(rawLimit, RECORDS_MAX_LIMIT)
+        : RECORDS_PAGE_SIZE;
+    const pageRows = enriched.slice(offset, offset + limit);
+
     res.json({
       view: presentFieldView(view),
       form_title: form.title,
@@ -348,8 +366,10 @@ viewsRouter.get("/:publicId/records", requireAuth, requireRoles("admin"), async 
         type: c.type,
         options: c.options,
       })),
-      rows: enriched,
+      rows: pageRows,
       total: enriched.length,
+      offset,
+      limit,
     });
   } catch (err) {
     next(err);

@@ -1576,9 +1576,16 @@ export const api = {
     return data.view;
   },
 
-  async getFieldViewRecords(publicId: string): Promise<FieldViewRecords> {
+  async getFieldViewRecords(
+    publicId: string,
+    opts: { offset?: number; limit?: number } = {}
+  ): Promise<FieldViewRecords> {
+    const qs = new URLSearchParams();
+    if (opts.offset !== undefined && opts.offset > 0) qs.set("offset", String(opts.offset));
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    const q = qs.toString();
     return request<FieldViewRecords>(
-      `/api/views/${encodeURIComponent(publicId)}/records`,
+      `/api/views/${encodeURIComponent(publicId)}/records${q ? `?${q}` : ""}`,
       { auth: true }
     );
   },
